@@ -41,6 +41,7 @@ io_help:
     PRINT {"IRQSTAT   IRQ counters, spurious IRQs, key buffer overflows", 10}
     PRINT {"INT3      trigger a breakpoint exception (system continues)", 10}
     PRINT {"DIV0      trigger a divide error (system HALTS, reboot to recover)", 10}
+    PRINT {"Type back to return to the main menu", 10}
     jmp io_done
 
 io_ticks:

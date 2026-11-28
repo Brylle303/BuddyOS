@@ -294,52 +294,112 @@ erase_last_char:
 .done:
     ret
 
-; Print the command prompt
+; Print the command prompt, always after 2 blank lines
 print_prompt:
-    mov esi, msg_prompt
+    cmp byte [vga_col], 0   ; finish a half-written line first
+    je .gap
+    call newline
+.gap:
+    call newline            ; blank line 1
+    call newline            ; blank line 2
+    movzx eax, byte [mode]
+    mov esi, [prompt_table + eax*4]
     jmp print_string
 
-; Dispatch the command in cmd_buf
+; Dispatch the command in cmd_buf according to the current mode
+;   MODE_MAIN: menu, version, credits, and 1/2/3 to open a feature
+;   MODE_MEM / MODE_IO / MODE_IPC: only that feature's commands
+; "back", "menu", "version" and "credits" work in every mode.
+MODE_MAIN equ 0
+MODE_MEM  equ 1
+MODE_IO   equ 2
+MODE_IPC  equ 3
+
+%macro ON_CMD 2                     ; literal, label to jump to on a match
+    mov esi, cmd_buf
+    mov edi, %1
+    call str_eq_ci
+    test al, al
+    jnz %2
+%endmacro
+
 process_command:
     cmp byte [cmd_len], 0
     je .done
-    call mem_command        ; CF=0 if it was a memory command
+    ON_CMD cmd_back_lit, .back
+    ON_CMD cmd_menu_lit, .menu
+    ON_CMD cmd_version_lit, .version
+    ON_CMD cmd_credits_lit, .credits
+
+    cmp byte [mode], MODE_MEM
+    je .memory
+    cmp byte [mode], MODE_IO
+    je .io
+    cmp byte [mode], MODE_IPC
+    je .ipc
+
+    ; --- main menu: a single digit 1-3 opens that feature ---
+    ON_CMD cmd_help_lit, .menu
+    cmp byte [cmd_len], 1
+    jne .need_mode
+    mov al, [cmd_buf]
+    sub al, '0'
+    cmp al, MODE_MEM
+    jb .need_mode
+    cmp al, MODE_IPC
+    ja .need_mode
+    mov [mode], al                  ; then fall into that mode, which
+    jmp process_command             ; prints its help for "1"/"2"/"3"
+
+.memory:
+    call mem_command                ; handles "help" and "1" itself
+    jc .wrong
+    ret
+
+.io:
+    ON_CMD cmd_help_lit, .io_help
+    call io_command
+    jc .wrong
+    ret
+.io_help:
+    mov word [cmd_buf], '2'         ; "2" + terminator = show I/O help
+    call io_command
+    ret
+
+.ipc:
+    ON_CMD cmd_help_lit, .ipc_help
+    ON_CMD cmd_three_lit, .ipc_help
+    call ipc_command
     jnc .done
-    call io_command         ; CF=0 if it was an interrupt/IO command
-    jnc .done
-    call ipc_command        ; [IPC] CF=0 if it was an IPC command
-    jnc .done               ; [IPC]
-    call task_command       ; [TASKS] CF=0 if it was a task command
-    jnc .done               ; [TASKS]
-    mov esi, cmd_buf
-    mov edi, cmd_menu_lit
-    call str_eq_ci
-    test al, al
-    jnz .menu
-    mov esi, cmd_buf
-    mov edi, cmd_version_lit
-    call str_eq_ci
-    test al, al
-    jnz .version
-    mov esi, cmd_buf
-    mov edi, cmd_credits_lit
-    call str_eq_ci
-    test al, al
-    jnz .credits
-    mov esi, msg_unknown
+    call task_command
+    jc .wrong
+    ret
+.ipc_help:
+    mov word [cmd_buf], '3'
+    call ipc_command
+    mov esi, tk_help
     call print_string
-    jmp .done
+    mov esi, msg_back_hint
+    jmp print_string
+
+.back:
+    mov byte [mode], MODE_MAIN
 .menu:
+    mov byte [mode], MODE_MAIN
     mov esi, msg_menu
-    call print_string
-    jmp .done
+    jmp print_string
 .version:
     mov esi, msg_version
-    call print_string
-    jmp .done
+    jmp print_string
 .credits:
     mov esi, msg_credits
-    call print_string
+    jmp print_string
+.need_mode:
+    mov esi, msg_need_mode
+    jmp print_string
+.wrong:
+    mov esi, msg_wrong_mode
+    jmp print_string
 .done:
     ret
 
@@ -396,6 +456,7 @@ hex_digits db "0123456789ABCDEF"
 
 cmd_buf     times 64 db 0
 cmd_len     db 0
+mode        db 0            ; MODE_MAIN at boot
 
 ; --- Messages ---
 msg_kernel db "[Kernel Online: 32-bit Protected Mode]", 0
@@ -408,8 +469,17 @@ msg_ok_pit db "[ OK ] PIT timer running at 100 Hz (IRQ0)", 10, 0
 msg_ok_kbd db "[ OK ] Keyboard driver ready (IRQ1)", 10, 0
 msg_ok_ipc db "[ OK ] IPC mailboxes ready (8 processes)", 10, 0   ; [IPC]
 
-msg_prompt db "C:\User> ", 0
-msg_unknown db "Unknown command", 10, 0
+prompt_table dd msg_prompt, msg_prompt_mem, msg_prompt_io, msg_prompt_ipc
+msg_prompt     db "C:\User> ", 0
+msg_prompt_mem db "C:\Memory> ", 0
+msg_prompt_io  db "C:\IO> ", 0
+msg_prompt_ipc db "C:\IPC> ", 0
+msg_need_mode  db "Unknown command. Type 1, 2 or 3 to open a feature, or menu", 10, 0
+msg_wrong_mode db "Unknown command in this mode. Type help, or back", 10, 0
+msg_back_hint  db "Type back to return to the main menu", 10, 0
+cmd_back_lit  db "back", 0
+cmd_help_lit  db "help", 0
+cmd_three_lit db "3", 0
 
 cmd_menu_lit db "menu", 0
 cmd_version_lit db "version", 0
@@ -419,7 +489,7 @@ msg_menu db "=== MENU ===", 10
          db "1. Buddy Memory Management", 10
          db "2. Interrupt Driven IO Management", 10
          db "3. IPC Message Passing", 10
-         db "Type 1 for memory commands, 2 for interrupt/IO commands, 3 for IPC commands", 10, 0   ; [IPC]
+         db "Type 1, 2 or 3 to open a feature. Type back to return here.", 10, 0
 
 msg_version db "Version 1.000 (build 2026)", 10, 0
 

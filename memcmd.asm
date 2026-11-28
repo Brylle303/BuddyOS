@@ -220,7 +220,7 @@ cmd_help:
     PRINT {"LIST             show named blocks", 10}
     PRINT {"DUMP             show the whole pool", 10}
     PRINT {"RESET            free everything", 10}
-    PRINT {"Other commands: menu, version, credits", 10}
+    PRINT {"Type back to return to the main menu", 10}
     jmp mem_done
 
 ; ---- output helpers -------------------------------------------------
