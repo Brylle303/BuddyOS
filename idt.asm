@@ -51,6 +51,11 @@ idt_init:
     cmp ecx, 16
     jb .irqs
 
+    mov eax, 0x80                   ; system call gate (syscall.asm)
+    mov ebx, syscall_stub
+    mov dl, IDT_INT_GATE
+    call idt_set_gate
+
     lidt [idt_ptr]
     ret
 

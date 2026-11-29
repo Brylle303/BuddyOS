@@ -149,6 +149,12 @@ isr_dispatch:
 .eoi:
     mov eax, [ebp - 4]
     call pic_send_eoi
+    cmp dword [ebp - 4], 0          ; timer: now safe to switch tasks
+    jne .done
+    mov eax, [sched_hook]
+    test eax, eax
+    jz .done
+    call eax
     jmp .done
 
 .exception:

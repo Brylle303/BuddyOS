@@ -51,6 +51,7 @@ mem_command:
     COMMAND "FREEADDR", cmd_freeaddr
     COMMAND "LIST", cmd_list
     COMMAND "DUMP", cmd_dump
+    COMMAND "KDUMP", cmd_kdump
     COMMAND "RESET", cmd_reset
     COMMAND "HELP", cmd_help
     COMMAND "1", cmd_help
@@ -159,6 +160,30 @@ cmd_freeaddr:
     call parse_hex                  ; EAX = address
     jc .usage
     mov ecx, eax
+    ; a block in use that has no name belongs to the system: refuse it
+    mov edx, eax
+    sub edx, POOL_BASE
+    cmp edx, POOL_SIZE
+    jae .check_done
+    test edx, MIN_BLOCK - 1
+    jnz .check_done
+    shr edx, MIN_SHIFT
+    test byte [BUDDY_MAP + edx], TAG_USED
+    jz .check_done
+    mov ebx, table
+.owner:
+    cmp byte [ebx], 0
+    je .not_it
+    cmp [ebx + 12], ecx
+    je .check_done
+.not_it:
+    add ebx, ENTRY
+    cmp ebx, table + MAX_NAMES * ENTRY
+    jb .owner
+    PRINT {"ERROR: that block belongs to the system", 10}
+    jmp mem_done
+.check_done:
+    mov eax, ecx
     call buddy_free
     jc .failed
     ; drop any name that pointed at this block
@@ -203,13 +228,24 @@ cmd_dump:
     call buddy_dump
     jmp mem_done
 
-cmd_reset:
-    call buddy_init
-    mov edi, table
-    mov ecx, MAX_NAMES * ENTRY / 4
-    xor eax, eax
-    rep stosd
-    PRINT {"OK: everything freed", 10}
+cmd_kdump:                          ; the kernel's pool, view only
+    PRINT {"Kernel pool (IPC table and task stacks):", 10}
+    call kmem_dump
+    jmp mem_done
+
+cmd_reset:                          ; frees named blocks, not system ones
+    mov ebx, table
+.next:
+    cmp byte [ebx], 0
+    je .skip
+    mov eax, [ebx + 12]
+    call buddy_free
+    mov byte [ebx], 0
+.skip:
+    add ebx, ENTRY
+    cmp ebx, table + MAX_NAMES * ENTRY
+    jb .next
+    PRINT {"OK: all your blocks were freed", 10}
     jmp mem_done
 
 cmd_help:
@@ -219,7 +255,8 @@ cmd_help:
     PRINT {"FREEADDR hex     free by address (to test bad pointers)", 10}
     PRINT {"LIST             show named blocks", 10}
     PRINT {"DUMP             show the whole pool", 10}
-    PRINT {"RESET            free everything", 10}
+    PRINT {"KDUMP            show the kernel's own pool", 10}
+    PRINT {"RESET            free all your blocks", 10}
     PRINT {"Type back to return to the main menu", 10}
     jmp mem_done
 
@@ -265,7 +302,7 @@ e1: db "size must be more than 0", 0
 e2: db "size is larger than the 2 MB pool", 0
 e3: db "out of memory (no free block is large enough)", 0
 e4: db "bad pointer (not the start of an allocated block)", 0
-e5: db "double free (block is already free)", 0
+e5: db "double free (already freed)", 0
 
 ; ---- name table -----------------------------------------------------
 ; find_name: look up word1. CF=0 EBX=entry | CF=1 not found
