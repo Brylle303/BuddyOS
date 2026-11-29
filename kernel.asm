@@ -58,7 +58,11 @@ init_32:
     call print_string
     call newline
 
-    call buddy_init         ; 2 MB pool at 0x100000
+    call check_memory       ; halts if the BIOS map says the pool is unusable
+    mov esi, msg_ok_mem
+    call print_string
+    call buddy_init         ; 2 MB user pool at 0x100000
+    call kmem_init          ; 64 KB kernel pool at 0x300000
 
     ; --- Part 3: interrupt-driven I/O (order matters) ---
     call idt_init           ; 256 gates: exceptions, IRQs, default stub
@@ -75,12 +79,52 @@ init_32:
     call print_string
     call ipc_boot           ; [IPC] mailboxes ready, pid 0 = shell
     call tasks_init         ; [TASKS] current code = task 0
+    mov dword [kbd_msg_hook], kbd_to_ipc
     mov esi, msg_ok_ipc     ; [IPC]
     call print_string       ; [IPC]
     sti                     ; Enable interrupts
 
     call print_prompt
     jmp kernel_idle
+
+; check_memory: one usable BIOS (E820) region must cover the whole pool.
+; The boot sector stored the map at 0x500.
+E820_COUNT   equ 0x0500
+E820_ENTRIES equ 0x0504
+RAM_NEEDED_END equ 0x00310000    ; end of the kernel pool
+
+check_memory:
+    mov ecx, [E820_COUNT]
+    mov edi, E820_ENTRIES
+.next:
+    test ecx, ecx
+    jz .fail
+    cmp dword [edi + 16], 1         ; type 1 = usable RAM
+    jne .skip
+    cmp dword [edi + 4], 0          ; base above 4 GB
+    jne .skip
+    mov eax, [edi]                  ; base
+    cmp eax, POOL_BASE
+    ja .skip
+    cmp dword [edi + 12], 0         ; length of 4 GB or more
+    jne .ok
+    add eax, [edi + 8]              ; end of region
+    jc .ok
+    cmp eax, RAM_NEEDED_END
+    jae .ok
+.skip:
+    add edi, 24
+    dec ecx
+    jmp .next
+.ok:
+    ret
+.fail:
+    mov esi, msg_no_mem
+    call print_string
+.halt:
+    cli
+    hlt
+    jmp .halt
 
 ; --- Console routines ---
 
@@ -115,8 +159,16 @@ newline:
     mov al, 10
     jmp putchar
 
-; Print AL at the current cursor, handling '\n', '\r', wrap and scrolling
+; Print AL at the current cursor, handling '\n', '\r', wrap and scrolling.
+; Interrupts are off while the cursor changes, so tasks cannot collide.
 putchar:
+    pushfd
+    cli
+    call putchar_raw
+    popfd
+    ret
+
+putchar_raw:
     cmp al, 10              ; '\n'
     je .newline
     cmp al, 13              ; '\r'
@@ -463,6 +515,8 @@ msg_kernel db "[Kernel Online: 32-bit Protected Mode]", 0
 msg_os1 db "Buddysoft BuddyOS [Version 1.000]", 0
 msg_os2 db "Buddysoft Corporation. All rights reserved.", 0
 
+msg_ok_mem db "[ OK ] BIOS memory map: buddy pools are usable", 10, 0
+msg_no_mem db "[FAIL] Not enough usable RAM for the buddy pools. Halted.", 10, 0
 msg_ok_idt db "[ OK ] IDT loaded (256 gates)", 10, 0
 msg_ok_pic db "[ OK ] PIC remapped: IRQ0-15 -> vectors 32-47", 10, 0
 msg_ok_pit db "[ OK ] PIT timer running at 100 Hz (IRQ0)", 10, 0
@@ -501,6 +555,7 @@ msg_credits db "=== CREDITS ===", 10
             db "CPE 3106", 10, 0
 
 ; --- Buddy memory management ---
+%include "kmem.asm"      ; kernel pool
 %include "buddy.asm"
 %include "memcmd.asm"
 
@@ -510,6 +565,7 @@ msg_credits db "=== CREDITS ===", 10
 %include "pic.asm"
 %include "isr.asm"
 %include "pit.asm"
+%include "syscall.asm"
 %include "keyboard.asm"
 %include "io_map.asm"
 %include "iocmd.asm"

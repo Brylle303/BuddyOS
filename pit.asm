@@ -18,12 +18,7 @@ pit_init:
 
 ; pit_irq_handler: ISR context, keep it short.
 pit_irq_handler:
-    inc dword [tick_count]
-    mov eax, [sched_hook]           ; scheduler installs itself here later
-    test eax, eax
-    jz .done
-    call eax
-.done:
+    inc dword [tick_count]          ; isr.asm runs sched_hook after the EOI
     ret
 
 ; pit_sleep_ticks: EAX = ticks to wait. Needs interrupts enabled.
@@ -40,4 +35,4 @@ pit_sleep_ticks:
     ret
 
 tick_count: dd 0
-sched_hook: dd 0
+sched_hook: dd 0                   ; called after each timer EOI

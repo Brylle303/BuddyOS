@@ -24,15 +24,10 @@
 ;   msg_pending(pid)                          -> count | IPC_ERR_BADPID
 ;   ipc_set_yield(fn_ptr)   scheduler hook (0 = none)
 ;
-; Memory: the mailbox table lives at IPC_TABLE (3 KB). The default
-; 0x20000 must NOT overlap your buddy pool / stacks / kernel. To move
-; it, put   %define IPC_TABLE 0x....   before including this file
-; (e.g. in constants.inc).
+; Memory: the mailbox table (3 KB, a 4 KB buddy block) is allocated by
+; ipc_boot; ipc_table holds its address. "ipc test" temporarily points
+; ipc_table at its own block.
 ; ============================================================
-
-%ifndef IPC_TABLE
-%define IPC_TABLE 0x20000
-%endif
 
 IPC_MAX_PROCS    equ 8
 IPC_MAILBOX_LEN  equ 8
@@ -70,13 +65,14 @@ IPC_P_BOX        equ 32
 IPC_P_SIZE       equ 32 + IPC_MAILBOX_LEN * IPC_MSG_SIZE
 
 ipc_yield_hook   dd 0
+ipc_table        dd 0                ; address of the mailbox table
 
 ; ---- internal: EAX = pid -> EAX = proc pointer, or 0 if invalid/free
 _ipc_get:
     cmp eax, IPC_MAX_PROCS
     jae .bad                         ; unsigned: also rejects negatives
     imul eax, IPC_P_SIZE
-    add eax, IPC_TABLE
+    add eax, [ipc_table]
     cmp dword [eax + IPC_P_STATE], IPC_PROC_FREE
     je .bad
     ret
@@ -90,7 +86,7 @@ ipc_init:
     pushfd
     cli
     cld
-    mov edi, IPC_TABLE
+    mov edi, [ipc_table]
     mov ecx, (IPC_P_SIZE * IPC_MAX_PROCS) / 4
     xor eax, eax
     rep stosd
@@ -107,13 +103,15 @@ ipc_register:
     push ebx
     push esi
     push edi
+    pushfd
+    cli                              ; claim the slot without being preempted
     xor ecx, ecx
 .scan:
     cmp ecx, IPC_MAX_PROCS
     jae .noslot
     mov eax, ecx
     imul eax, IPC_P_SIZE
-    add eax, IPC_TABLE
+    add eax, [ipc_table]
     cmp dword [eax + IPC_P_STATE], IPC_PROC_FREE
     je .found
     inc ecx
@@ -144,6 +142,7 @@ ipc_register:
 .noslot:
     mov eax, IPC_ERR_NOSLOT
 .out:
+    popfd
     pop edi
     pop esi
     pop ebx
@@ -729,18 +728,86 @@ ic_m_sent    db "Message sent", 10, 0
 ic_m_full    db "Failed: destination mailbox is full (8 messages)", 10, 0
 ic_m_badpid  db "Failed: pid not registered (see 'ipc status')", 10, 0
 ic_m_size    db "Failed: message too long (max 31 characters)", 10, 0
+ic_m_nomem   db "Cannot run the test: no memory for its table", 10, 0
 ic_m_empty   db "Mailbox is empty", 10, 0
 ic_m_from    db "Message from pid ", 0
 ic_m_colon   db ": ", 0
-ic_m_reset   db "(IPC reset: only pid 0 'shell' remains)", 10, 0
+ic_m_reset   db "(The test used its own table: your processes are unchanged)", 10, 0
 
-; ---- void ipc_boot(void)
+; ---- void ipc_boot(void)   call after kmem_init
 ipc_boot:
+    cmp dword [ipc_table], 0
+    jne .have_table
+    mov eax, IPC_P_SIZE * IPC_MAX_PROCS
+    call kmem_alloc                  ; a fresh pool cannot fail here
+    mov [ipc_table], eax
+.have_table:
     call ipc_init
     push ic_s_shell
     call ipc_register                ; becomes pid 0
     add esp, 4
     ret
+
+; ---- keyboard hook (runs inside IRQ1). AL = character. Posts it with
+; sender 255 to the process named "keys", if there is one.
+kbd_to_ipc:
+    pushad
+    mov [ic_key], al
+    xor ebp, ebp                     ; pid being checked
+.scan:
+    mov eax, ebp
+    call _ipc_get
+    test eax, eax
+    jz .next
+    lea esi, [eax + IPC_P_NAME]
+    mov edi, ic_s_keys
+    call str_eq_ci
+    test al, al
+    jnz .found
+.next:
+    inc ebp
+    cmp ebp, IPC_MAX_PROCS
+    jb .scan
+    popad
+    ret
+.found:
+    push dword 2                     ; len (character + 0)
+    push ic_key
+    push dword 2                     ; type 2 = key press
+    push ebp
+    push dword IPC_FROM_ISR
+    call msg_send                    ; a full mailbox just drops the key
+    add esp, 20
+    popad
+    ret
+ic_s_keys   db "keys", 0
+ic_key      db 0, 0
+
+; ---- run the self-test on a private table, leaving real processes alone
+ipc_run_test:
+    mov eax, IPC_P_SIZE * IPC_MAX_PROCS
+    call kmem_alloc
+    jc .nomem
+    inc dword [preempt_lock]         ; no task may see the test table
+    push dword [ipc_table]
+    push dword [ipc_yield_hook]
+    push dword [kbd_msg_hook]
+    mov dword [kbd_msg_hook], 0      ; keys must not enter the test table
+    mov [ipc_table], eax
+    mov dword [ts_fails], 0
+    push eax
+    call ipc_selftest
+    pop eax
+    pop dword [kbd_msg_hook]
+    pop dword [ipc_yield_hook]
+    pop dword [ipc_table]
+    dec dword [preempt_lock]
+    call kmem_free
+    mov esi, ic_m_reset
+    jmp print_string
+.nomem:
+    mov esi, ic_m_nomem
+    jmp print_string
 
 ; ---- ic_word: ESI -> input, EDI -> lowercase keyword.
 ;      match (whole word): AL=1, ESI -> past the word and spaces
@@ -966,13 +1033,7 @@ ipc_command:
     jmp .say
 
 .test:
-    call ipc_selftest
-    call ipc_boot
-    push dword [ts_saved_hook]       ; ipc_boot cleared the hook: restore it
-    call ipc_set_yield
-    add esp, 4
-    mov esi, ic_m_reset
-    call print_string
+    call ipc_run_test
     jmp .handled
 
 .handled:

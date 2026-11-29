@@ -2,10 +2,6 @@
 ; constants.inc - Part 3 (interrupt-driven I/O) shared constants
 ; Included once, at the top of kernel.asm.
 ; =====================================================================
-; IPC mailbox table (3 KB). It must stay clear of the buddy allocator's
-; map at 0x20000-0x27FFF; task stacks start at 0x30000.
-%define IPC_TABLE 0x28000
-
 SEL_CODE        equ 0x08            ; flat code selector (kernel.asm GDT)
 SEL_DATA        equ 0x10            ; flat data selector
 
