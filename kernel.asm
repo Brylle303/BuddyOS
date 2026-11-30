@@ -376,6 +376,7 @@ str_eq_ci:
     ret
 
 kernel_idle:
+    call tasks_reap                 ; free stacks of exited tasks
     cli                             ; check the buffer without racing the ISR
     mov eax, [kbd_head]
     cmp eax, [kbd_tail]
@@ -451,4 +452,7 @@ msg_credits db "=== CREDITS ===", 10
 %include "iocmd.asm"
 
 ; Pad kernel to exactly 24576 bytes (48 sectors) so INT 13h reads cleanly
+%if ($ - $$) > 37 * 512
+%error "kernel exceeds 37 sectors; update boot.asm read count and this pad"
+%endif
 times 37 * 512 - ($ - $$) db 0
