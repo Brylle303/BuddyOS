@@ -1,15 +1,25 @@
-; buddy.asm - buddy allocator over a 2 MB pool: power-of-two blocks from 64 B to 2 MB, with split and coalesce.
-
+; buddy.asm - buddy allocator (two pools from one source: 2 MB user pool at 0x100000 and 64 KB kernel pool via kmem.asm).
 bits 32
 
+%ifndef BUDDY_KERNEL                 ; ---- user pool (public names)
 POOL_BASE   equ 0x00100000
 POOL_SIZE   equ 0x00200000
+MAX_ORDER   equ 15                  ; 64 << 15 = 2 MB
+BUDDY_MAP   equ 0x00020000          ; 32 KB: 0x20000-0x27FFF
+FREED_MAP   equ 0x00028000          ; 4 KB: 1 bit per unit, "was freed here"
+UNITS       equ POOL_SIZE / 64
+%define BP_BASE  POOL_BASE           ; names used by the code below
+%define BP_SIZE  POOL_SIZE
+%define BP_ORDER MAX_ORDER
+%define BP_MAP   BUDDY_MAP
+%define BP_FREED FREED_MAP
+%define BP_UNITS UNITS
+%endif
+
+%ifndef BUDDY_SHARED
+%define BUDDY_SHARED                ; constants defined once for both pools
 MIN_SHIFT   equ 6                   ; 2^6 = 64 bytes
 MIN_BLOCK   equ 1 << MIN_SHIFT
-MAX_ORDER   equ 15                  ; 64 << 15 = 2 MB
-UNITS       equ POOL_SIZE / MIN_BLOCK
-BUDDY_MAP   equ 0x00020000          ; 32 KB: 0x20000-0x27FFF
-
 TAG_FREE    equ 0x80
 TAG_USED    equ 0x40
 
@@ -18,28 +28,36 @@ ERR_TOO_BIG equ 2                   ; alloc: size > 2 MB
 ERR_NO_MEM  equ 3                   ; alloc: no block large enough
 ERR_BAD_PTR equ 4                   ; free: not the start of a block
 ERR_DOUBLE  equ 5                   ; free: block is already free
+%endif
 
-; --- buddy_init: whole pool becomes one free block of MAX_ORDER ---
+; ---------------------------------------------------------------------
+; buddy_init: whole pool becomes one free block of BP_ORDER
+; ---------------------------------------------------------------------
 buddy_init:
     pushad
     pushfd
     cli
     cld
-    mov edi, BUDDY_MAP
-    mov ecx, UNITS / 4
+    mov edi, BP_MAP
+    mov ecx, BP_UNITS / 4
     xor eax, eax
     rep stosd
-    mov edi, free_heads
-    mov ecx, MAX_ORDER + 1
+    mov edi, BP_FREED
+    mov ecx, BP_UNITS / 32
     rep stosd
-    mov ebx, POOL_BASE
-    mov ecx, MAX_ORDER
+    mov edi, free_heads
+    mov ecx, BP_ORDER + 1
+    rep stosd
+    mov ebx, BP_BASE
+    mov ecx, BP_ORDER
     call list_push
     popfd
     popad
     ret
 
-; --- buddy_alloc: EAX=bytes -> CF=0 EAX=address | CF=1 EAX=error ---
+; ---------------------------------------------------------------------
+; buddy_alloc
+; ---------------------------------------------------------------------
 buddy_alloc:
     push ebx
     push ecx
@@ -50,12 +68,12 @@ buddy_alloc:
 
     test eax, eax
     jz .zero
-    cmp eax, POOL_SIZE
+    cmp eax, BP_SIZE
     ja .too_big
 
     ; 1) round up: find smallest order with (64 << order) >= size
-    xor ecx, ecx
-    mov edx, MIN_BLOCK
+    xor ecx, ecx                    ; ECX = order
+    mov edx, MIN_BLOCK              ; EDX = block size
 .round:
     cmp edx, eax
     jae .search
@@ -65,18 +83,18 @@ buddy_alloc:
 
     ; 2) find the first non-empty list at that order or above
 .search:
-    mov esi, ecx
+    mov esi, ecx                    ; ESI = wanted order
 .next_list:
     cmp dword [free_heads + ecx*4], 0
     jne .found
     inc ecx
-    cmp ecx, MAX_ORDER
+    cmp ecx, BP_ORDER
     jbe .next_list
     mov eax, ERR_NO_MEM
     jmp .fail
 
 .found:
-    mov ebx, [free_heads + ecx*4]
+    mov ebx, [free_heads + ecx*4]   ; EBX = block address
     call list_remove
 
     ; 3) split until the block is the wanted size
@@ -92,11 +110,20 @@ buddy_alloc:
     pop ebx                         ; keep splitting the lower half
     jmp .split
 
+    ; 4) mark as used
 .take:
-    call addr_to_unit
+    call addr_to_unit               ; EDX = unit index of EBX
     mov al, cl
     or al, TAG_USED
-    mov [BUDDY_MAP + edx], al
+    mov [BP_MAP + edx], al
+    ; this memory is in use again: forget earlier frees inside it
+    mov eax, 1
+    shl eax, cl                     ; units in the block
+.forget:
+    btr [BP_FREED], edx
+    inc edx
+    dec eax
+    jnz .forget
     mov eax, ebx
     popfd
     clc
@@ -117,7 +144,9 @@ buddy_alloc:
     pop ebx
     ret
 
-; --- buddy_free: EAX=addr -> CF=0 EAX=0 | CF=1 EAX=error ---
+; ---------------------------------------------------------------------
+; buddy_free
+; ---------------------------------------------------------------------
 buddy_free:
     push ebx
     push ecx
@@ -127,42 +156,44 @@ buddy_free:
     cli
 
     ; validate: inside pool, 64-byte aligned, start of a block
-    mov ebx, eax
+    mov ebx, eax                    ; EBX = block address
     mov edx, eax
-    sub edx, POOL_BASE
-    cmp edx, POOL_SIZE              ; unsigned: also catches addr < base
+    sub edx, BP_BASE
+    cmp edx, BP_SIZE              ; unsigned: also catches addr < base
     jae .bad_ptr
     test edx, MIN_BLOCK - 1
     jnz .bad_ptr
     shr edx, MIN_SHIFT
-    mov al, [BUDDY_MAP + edx]
-    test al, TAG_FREE
-    jnz .double
+    mov al, [BP_MAP + edx]
     test al, TAG_USED
-    jz .bad_ptr
-
+    jnz .valid
+    bt [BP_FREED], edx             ; freed before and not reused since?
+    jc .double
+    jmp .bad_ptr
+.valid:
+    bts [BP_FREED], edx
     movzx ecx, al
-    and ecx, 0x3F
-    mov byte [BUDDY_MAP + edx], 0
+    and ecx, 0x3F                   ; ECX = order
+    mov byte [BP_MAP + edx], 0
 
     ; coalesce while the buddy is free AND the same order
 .merge:
-    cmp ecx, MAX_ORDER
+    cmp ecx, BP_ORDER
     je .insert
     mov esi, MIN_BLOCK
-    shl esi, cl
+    shl esi, cl                     ; ESI = block size
     mov edx, ebx
-    sub edx, POOL_BASE
+    sub edx, BP_BASE
     xor edx, esi                    ; buddy offset = offset XOR size
     mov esi, edx
     shr edx, MIN_SHIFT
     mov al, cl
     or al, TAG_FREE
-    cmp [BUDDY_MAP + edx], al
+    cmp [BP_MAP + edx], al
     jne .insert
 
     push ebx
-    lea ebx, [esi + POOL_BASE]
+    lea ebx, [esi + BP_BASE]      ; EBX = buddy address
     call list_remove                ; also clears its map byte
     mov esi, ebx
     pop ebx
@@ -183,8 +214,8 @@ buddy_free:
 .bad_ptr:
     mov eax, ERR_BAD_PTR
     jmp .fail
-.double:                            ; note: a freed block that has since
-    mov eax, ERR_DOUBLE             ; merged upward reports ERR_BAD_PTR
+.double:
+    mov eax, ERR_DOUBLE
 .fail:
     popfd
     stc
@@ -195,11 +226,13 @@ buddy_free:
     pop ebx
     ret
 
-; --- internal helpers ---
+; ---------------------------------------------------------------------
+; Internal helpers
+; ---------------------------------------------------------------------
 ; addr_to_unit: EBX=address -> EDX=unit index
 addr_to_unit:
     mov edx, ebx
-    sub edx, POOL_BASE
+    sub edx, BP_BASE
     shr edx, MIN_SHIFT
     ret
 
@@ -207,8 +240,8 @@ addr_to_unit:
 ; clobbers EAX, EDX, flags
 list_push:
     mov eax, [free_heads + ecx*4]
-    mov [ebx], eax
-    mov dword [ebx + 4], 0
+    mov [ebx], eax                  ; next = old head
+    mov dword [ebx + 4], 0          ; prev = none
     test eax, eax
     jz .no_old
     mov [eax + 4], ebx
@@ -217,14 +250,14 @@ list_push:
     call addr_to_unit
     mov al, cl
     or al, TAG_FREE
-    mov [BUDDY_MAP + edx], al
+    mov [BP_MAP + edx], al
     ret
 
 ; list_remove: unlink block EBX from the free list of order ECX
 ; clobbers EAX, EDX, flags
 list_remove:
-    mov eax, [ebx]
-    mov edx, [ebx + 4]
+    mov eax, [ebx]                  ; next
+    mov edx, [ebx + 4]              ; prev
     test edx, edx
     jz .is_head
     mov [edx], eax
@@ -237,29 +270,32 @@ list_remove:
     mov [eax + 4], edx
 .clear:
     call addr_to_unit
-    mov byte [BUDDY_MAP + edx], 0
+    mov byte [BP_MAP + edx], 0
     ret
 
-; --- buddy_dump: walk the pool in address order and print each block ---
+; ---------------------------------------------------------------------
+; buddy_dump: walk the pool in address order and print each block
+; ---------------------------------------------------------------------
 buddy_dump:
     pushad
-    pushfd
-    cli
-    xor ebx, ebx
-    xor edi, edi
+    ; Interrupts stay on so no timer ticks are lost. Task switching is
+    ; paused instead (interrupt handlers never use the allocator).
+    inc dword [preempt_lock]
+    xor ebx, ebx                    ; EBX = unit index
+    xor edi, edi                    ; EDI = total free bytes
 .block:
-    mov al, [BUDDY_MAP + ebx]
+    mov al, [BP_MAP + ebx]
     movzx ecx, al
     and ecx, 0x3F
     mov edx, MIN_BLOCK
-    shl edx, cl
+    shl edx, cl                     ; EDX = size in bytes
 
     mov esi, msg_indent
     call kputs
     push eax
     mov eax, ebx
     shl eax, MIN_SHIFT
-    add eax, POOL_BASE
+    add eax, BP_BASE
     call kputhex
     pop eax
 
@@ -276,8 +312,8 @@ buddy_dump:
     call kputc
 
     shr edx, MIN_SHIFT
-    add ebx, edx
-    cmp ebx, UNITS
+    add ebx, edx                    ; jump to the next block
+    cmp ebx, BP_UNITS
     jb .block
 
     mov esi, msg_total
@@ -286,10 +322,11 @@ buddy_dump:
     call print_size
     mov al, 10
     call kputc
-    popfd
+    dec dword [preempt_lock]
     popad
     ret
 
+%ifndef BUDDY_KERNEL                 ; the printing helpers are shared
 ; print_size: EAX bytes, shown as KB when it is a whole number of KB
 print_size:
     pushad
@@ -310,6 +347,7 @@ msg_free:   db "  free  ", 0
 msg_total:  db "    total free: ", 0
 msg_b:      db " B", 0
 msg_kb:     db " KB", 0
+%endif
 
 align 4
-free_heads: times MAX_ORDER + 1 dd 0
+free_heads: times BP_ORDER + 1 dd 0

@@ -59,6 +59,7 @@ init_32:
     call newline
 
     call buddy_init                 ; 2 MB pool at 0x100000
+    call kmem_init                 ; 64 KB kernel pool at 0x300000
 
     ; --- Interrupt setup (order matters) ---
     call idt_init                   ; 256 gates: exceptions, IRQs, default stub
@@ -73,6 +74,12 @@ init_32:
     call kbd_init                   ; IRQ1, circular key buffer
     mov esi, msg_ok_kbd
     call print_string
+    call ipc_boot                   ; IPC table + pid 0 "shell"
+    call tasks_init                 ; task 0 + scheduler hook
+    mov eax, 0x80
+    mov ebx, syscall_stub
+    mov dl, IDT_INT_GATE
+    call idt_set_gate              ; INT 0x80 syscall gate
     sti
 
     call print_prompt
@@ -301,6 +308,10 @@ process_command:
     jnc .done
     call io_command                 ; CF=0 if it was an interrupt/IO command
     jnc .done
+    call ipc_command                ; CF=0 if it was an IPC command
+    jnc .done
+    call task_command               ; CF=0 if it was a tasking command
+    jnc .done
     mov esi, cmd_buf
     mov edi, cmd_menu_lit
     call str_eq_ci
@@ -408,7 +419,7 @@ msg_menu db "=== MENU ===", 10
          db "1. Buddy Memory Management", 10
          db "2. Interrupt Driven IO Management", 10
          db "3. IPC Message Passing", 10
-         db "Type 1 for memory commands, 2 for interrupt/IO commands (3 not yet implemented)", 10, 0
+         db "Type 1/2 for those, or 'ipc'/'task' for IPC and tasking commands", 10, 0
 
 msg_version db "Version 1.000 (build 2026)", 10, 0
 
@@ -422,6 +433,12 @@ msg_credits db "=== CREDITS ===", 10
 ; --- Buddy memory management ---
 %include "buddy.asm"
 %include "memcmd.asm"
+%include "kmem.asm"                ; kernel buddy pool (IPC table, task stacks)
+
+; --- IPC and tasking ---
+%include "msgpassing.asm"
+%include "tasking.asm"
+%include "syscall.asm"             ; INT 0x80 gate
 
 ; --- Interrupt and I/O drivers ---
 %include "irq_ctl.asm"

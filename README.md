@@ -25,6 +25,9 @@ memory management subsystem.
 - Buddy memory allocator: 2 MB pool, 64-byte minimum block, split and coalesce
 - Interrupt-driven I/O: IDT, remapped PIC, 100 Hz PIT timer, keyboard driver with circular buffer, exception handlers
 - Device I/O map table and command shell fed from the keyboard buffer
+- IPC message passing: 8 processes, 8-message mailboxes, ISR posting, blocking receive
+- Preemptive round-robin tasking with producer/consumer and preemption demos
+- INT 0x80 syscall gate (alloc, free, send, recv, yield)
 - VGA text-mode screen clear and power-on banner
 - Simple, dependency-light build pipeline (NASM + QEMU)
 
@@ -44,8 +47,12 @@ memory management subsystem.
 BuddyOS/
 ├── boot.asm        # 16-bit real-mode bootloader (loads kernel, jumps to 0x8000)
 ├── kernel.asm      # 32-bit protected-mode kernel entry (GDT, VGA output)
-├── buddy.asm       # Buddy memory allocator
+├── buddy.asm       # Buddy memory allocator (2 MB user pool)
 ├── memcmd.asm      # Shell commands for the allocator
+├── kmem.asm        # Kernel buddy pool (64 KB; IPC table + task stacks)
+├── msgpassing.asm  # IPC: per-process mailboxes, blocking/non-blocking recv
+├── tasking.asm     # Preemptive round-robin scheduler + demos
+├── syscall.asm     # INT 0x80 gate (alloc/free/send/recv/yield)
 ├── constants.inc   # Interrupt constants (ports, vectors, frame offsets)
 ├── idt.asm         # IDT setup + LIDT
 ├── pic.asm         # 8259 PIC remap, mask/unmask, EOI
@@ -103,7 +110,8 @@ BuddyOS/
 | 32 | IRQ0 PIT timer |
 | 33 | IRQ1 keyboard |
 | 39 / 47 | IRQ7 / IRQ15, spurious detection via the PIC ISR register |
-| 48-255 | Default stub (counted as unhandled) |
+| 48-127 | Default stub (counted as unhandled) |
+| 128 (0x80) | Syscall gate (INT 0x80): alloc/free/send/recv/yield |
 
 ### Device I/O Map
 
@@ -129,6 +137,7 @@ CF set means error, with the code in EAX (1 zero size, 2 too big, 3 out of memor
 | `0x20000`-`0x27FFF` | Allocator map |
 | below `0x90000` | Stack |
 | `0x100000`-`0x2FFFFF` | Buddy pool (2 MB) |
+| `0x300000`-`0x30FFFF` | Kernel pool (64 KB, IPC table + task stacks) |
 
 ## Prerequisites
 
@@ -151,6 +160,27 @@ copy /b boot.bin + kernel.bin os-image.bin   # use `cat boot.bin kernel.bin > os
 qemu-system-i386 -drive format=raw,file=os-image.bin
 ```
 
+## IPC Commands (menu option 3)
+
+| Command | Action |
+|---|---|
+| `3` or `ipc` | Show IPC help |
+| `ipc status` | Processes and mailbox counts |
+| `ipc new NAME` | Create a process (gets a mailbox) |
+| `ipc send F T TEXT` | Send a message (pids 0-7) |
+| `ipc recv PID` | Take the next message from a mailbox |
+| `ipc free PID` | Remove a process |
+| `ipc test` | Run the IPC self-test |
+
+## Tasking Commands
+
+| Command | Action |
+|---|---|
+| `task` | Show tasking help |
+| `task demo` | Producer/consumer: blocking receive + wake-up |
+| `task preempt` | Timer switching between non-yielding tasks |
+| `task list` | Running tasks and their state |
+
 ## Roadmap
 
 - [x] 16-bit bootloader
@@ -163,6 +193,9 @@ qemu-system-i386 -drive format=raw,file=os-image.bin
 - [x] PIT timer driver (IRQ0)
 - [x] Device I/O map table
 - [x] Keyboard driver and shell
+- [x] IPC message passing
+- [x] Preemptive tasking
+- [x] INT 0x80 syscall gate
 - [ ] Allocator visualizer
 
 ## Team — Deadlockz
