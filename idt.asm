@@ -1,9 +1,9 @@
 ; =====================================================================
-; idt.asm - Requirement #12: IDT + LIDT
+; idt.asm - builds and loads the Interrupt Descriptor Table (IDT)
 ; =====================================================================
 
-; idt_set_gate: EAX = vector, EBX = handler address, DL = gate type.
-; Preserves all registers.
+; idt_set_gate: write one gate into the IDT.
+;   in: EAX = vector, EBX = handler address, DL = gate type
 idt_set_gate:
     push edi
     push ebx
@@ -18,8 +18,8 @@ idt_set_gate:
     pop edi
     ret
 
-; idt_init: all 256 gates -> default stub, then 32 exceptions and 16 IRQs.
-; Clobbers EAX, EBX, ECX, EDX.
+; idt_init: fill the IDT with the default stub, then the 32 exception and
+; 16 IRQ handlers, and load it with lidt.
 idt_init:
     xor ecx, ecx
 .default:
@@ -51,14 +51,10 @@ idt_init:
     cmp ecx, 16
     jb .irqs
 
-    mov eax, 0x80                   ; system call gate (syscall.asm)
-    mov ebx, syscall_stub
-    mov dl, IDT_INT_GATE
-    call idt_set_gate
-
     lidt [idt_ptr]
     ret
 
+; IDT pointer (limit, base) for lidt, then the table itself
 idt_ptr:
     dw IDT_ENTRIES * 8 - 1
     dd idt_table

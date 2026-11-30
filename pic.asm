@@ -1,13 +1,14 @@
 ; =====================================================================
-; pic.asm - Requirement #14: PIC remapping, mask/unmask, EOI
+; pic.asm - interrupt controller: remap, mask/unmask, end-of-interrupt
 ; IRQ0-7 -> vectors 32-39, IRQ8-15 -> vectors 40-47
 ; =====================================================================
+; pic_io_wait: short delay between PIC commands
 pic_io_wait:
     out 0x80, al                    ; unused port = short delay
     ret
 
-; pic_remap: remap, then mask everything except the cascade (IRQ2).
-; Drivers unmask their own IRQ through irq_register. Clobbers EAX.
+; pic_remap: move IRQs to vectors 32-47 and mask all but the cascade line.
+; Drivers enable their own IRQ through irq_register.
 pic_remap:
     mov al, 0x11                    ; ICW1: init, expect ICW4
     out PIC1_CMD, al
@@ -37,7 +38,7 @@ pic_remap:
     out PIC2_DATA, al
     ret
 
-; pic_unmask_irq: AL = IRQ (0-15). Clobbers EAX.
+; pic_unmask_irq: enable one IRQ line. in: AL = IRQ (0-15)
 pic_unmask_irq:
     push ecx
     push edx
@@ -58,7 +59,7 @@ pic_unmask_irq:
     pop ecx
     ret
 
-; pic_mask_irq: AL = IRQ (0-15). Clobbers EAX.
+; pic_mask_irq: disable one IRQ line. in: AL = IRQ (0-15)
 pic_mask_irq:
     push ecx
     push edx
@@ -78,7 +79,7 @@ pic_mask_irq:
     pop ecx
     ret
 
-; pic_send_eoi: AL = IRQ. IRQ 8-15 need EOI on slave and master.
+; pic_send_eoi: tell the PIC the IRQ is handled. in: AL = IRQ (0-15)
 pic_send_eoi:
     push eax
     cmp al, 8
@@ -91,7 +92,8 @@ pic_send_eoi:
     pop eax
     ret
 
-; pic_read_isr: AX = (slave ISR << 8) | master ISR (spurious IRQ detection)
+; pic_read_isr: read which IRQs are in service (used to spot spurious IRQs)
+;   out: AX = slave:master
 pic_read_isr:
     mov al, 0x0B
     out PIC1_CMD, al

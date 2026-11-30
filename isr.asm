@@ -1,14 +1,14 @@
 ; =====================================================================
-; isr.asm - Requirements #13 (exception handlers) and #15 (ISR stubs)
-;
+; isr.asm - interrupt entry stubs, dispatcher and exception handler
+; 
 ; Every vector enters isr_common, which builds this frame:
 ;   +0 es  +4 ds  +8 edi +12 esi +16 ebp +20 esp(dummy)
 ;   +24 ebx +28 edx +32 ecx +36 eax
 ;   +40 vector  +44 error code (0 when the CPU pushes none)
 ;   +48 eip  +52 cs  +56 eflags
-;
-; Handler rules: called with interrupts OFF, may clobber any register
-; except EBP/ESP/segments, must not call buddy_alloc / buddy_free.
+; 
+; Handlers run with interrupts off, may clobber any register except
+; EBP/ESP/segments, and must not call buddy_alloc / buddy_free.
 ; =====================================================================
 
 %macro ISR_NOERR 1
@@ -89,7 +89,7 @@ isr_default_stub:
     push dword 255
     jmp isr_common
 
-; isr_common: save state, dispatch, restore, IRETD
+; isr_common: save registers, call the dispatcher, restore, iretd
 isr_common:
     pushad
     push ds
@@ -107,7 +107,8 @@ isr_common:
     add esp, 8                      ; drop vector + error code
     iretd
 
-; isr_dispatch(frame)  [cdecl, frame at [ebp+8]]
+; isr_dispatch: send an interrupt to its IRQ handler or the exception handler
+;   in: [ebp+8] = pointer to the saved frame
 isr_dispatch:
     push ebp
     mov ebp, esp
@@ -149,12 +150,6 @@ isr_dispatch:
 .eoi:
     mov eax, [ebp - 4]
     call pic_send_eoi
-    cmp dword [ebp - 4], 0          ; timer: now safe to switch tasks
-    jne .done
-    mov eax, [sched_hook]
-    test eax, eax
-    jz .done
-    call eax
     jmp .done
 
 .exception:
@@ -170,13 +165,14 @@ isr_dispatch:
     pop ebp
     ret
 
-; irq_register: EAX = IRQ (0-15), EBX = handler. Also unmasks the IRQ.
+; irq_register: set the handler for an IRQ and enable it
+;   in: EAX = IRQ (0-15), EBX = handler
 irq_register:
     mov [irq_handlers + eax*4], ebx
     call pic_unmask_irq
     ret
 
-; irq_unregister: EAX = IRQ. Masks it and clears the handler.
+; irq_unregister: disable an IRQ and remove its handler. in: EAX = IRQ
 irq_unregister:
     push eax
     call pic_mask_irq
@@ -184,14 +180,15 @@ irq_unregister:
     mov dword [irq_handlers + eax*4], 0
     ret
 
-; print_kv: ESI = label, EAX = value -> "label0x########"
+; print_kv: print a label followed by a hex value
+;   in: ESI = label, EAX = value
 print_kv:
     call kputs
     call kputhex
     ret
 
-; exception_handler(frame): print diagnostics, then halt.
-; #BP (INT3) is reported and execution continues.
+; exception_handler: print the exception details and halt
+; (a breakpoint, #BP, is reported and execution continues)
 exception_handler:
     push ebp
     mov ebp, esp
@@ -245,6 +242,7 @@ exception_handler:
     hlt
     jmp .hang
 
+; tables of stub addresses used by idt_init
 isr_stub_table:
 %assign i 0
 %rep 32
@@ -259,6 +257,7 @@ irq_stub_table:
 %assign i i+1
 %endrep
 
+; exception names shown by exception_handler
 exc_names:
     dd en0,  en1,  en2,  en3,  en4,  en5,  en6,  en7
     dd en8,  en9,  en10, en11, en12, en13, en14, en15

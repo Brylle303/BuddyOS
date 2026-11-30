@@ -1,8 +1,8 @@
 ; =====================================================================
-; iocmd.asm - shell commands for Part 3 (menu option 2)
+; iocmd.asm - shell commands for interrupt/IO features (menu option 2)
 ; Included by kernel.asm after memcmd.asm (uses its PRINT macro).
-;
-; io_command: run cmd_buf if it is an I/O command.
+; 
+; io_command: runs cmd_buf if it is an I/O command.
 ;   out: CF=0 handled | CF=1 not an I/O command. Preserves registers.
 ; =====================================================================
 %macro IOCMD 2                      ; literal, handler label
@@ -24,28 +24,28 @@ io_command:
     IOCMD "iomap", io_iomap
     IOCMD "irqstat", io_irqstat
     IOCMD "int3", io_int3
-    IOCMD "int80", io_int80
     IOCMD "div0", io_div0
     popad
     stc
     ret
 
+; io_done: restore registers and report the command as handled (CF=0)
 io_done:
     popad
     clc
     ret
 
+; iohelp / 2: list the interrupt/IO commands
 io_help:
     PRINT {"=== Interrupt Driven IO Management ===", 10}
     PRINT {"TICKS     timer ticks and uptime (PIT, IRQ0)", 10}
     PRINT {"IOMAP     device I/O map table", 10}
     PRINT {"IRQSTAT   IRQ counters, spurious IRQs, key buffer overflows", 10}
     PRINT {"INT3      trigger a breakpoint exception (system continues)", 10}
-    PRINT {"INT80     allocate and free memory through the system call gate", 10}
     PRINT {"DIV0      trigger a divide error (system HALTS, reboot to recover)", 10}
-    PRINT {"Type back to return to the main menu", 10}
     jmp io_done
 
+; ticks: show timer ticks and uptime
 io_ticks:
     PRINT "ticks: "
     mov eax, [tick_count]
@@ -76,10 +76,12 @@ io_ticks:
     PRINT {" s", 10}
     jmp io_done
 
+; iomap: print the device I/O map table
 io_iomap:
     call io_map_dump
     jmp io_done
 
+; irqstat: show IRQ counters, spurious IRQs, unhandled vectors, key overflows
 io_irqstat:
     PRINT "IRQ0 timer fired:    "
     mov eax, [irq_counts + 0*4]
@@ -103,34 +105,12 @@ io_irqstat:
     call newline
     jmp io_done
 
+; int3: trigger a breakpoint exception (system continues)
 io_int3:
     int3                            ; exception_handler reports it and returns
     jmp io_done
 
-io_int80:
-    mov eax, 1                      ; alloc 4096 bytes
-    mov ebx, 4096
-    int 0x80
-    jc .fail
-    mov ebx, eax
-    PRINT "int 0x80 alloc 4096 -> "
-    call kputhex
-    call newline
-    mov eax, 2                      ; free it
-    int 0x80
-    jc .fail
-    PRINT {"int 0x80 free         -> OK", 10}
-    mov eax, 2                      ; free it again: must be refused
-    int 0x80
-    jnc .fail
-    PRINT "int 0x80 free again   -> error "
-    call kputdec
-    PRINT {" (double free)", 10}
-    jmp io_done
-.fail:
-    PRINT {"int 0x80 test FAILED", 10}
-    jmp io_done
-
+; div0: trigger a divide error (system halts)
 io_div0:
     PRINT {"Triggering divide error...", 10}
     xor ebx, ebx
