@@ -1,7 +1,7 @@
 ; =====================================================================
-; io_map.asm - Requirement #18: device I/O map table
+; io_map.asm - table of devices with port, IRQ, vector and handler
 ; Entry (16 bytes): name ptr | port | IRQ | vector | handler | owner
-; owner = task/mailbox id (0 = kernel; filled in by the IPC milestone)
+; owner = task/mailbox id (0 = kernel, set by IPC later)
 ; =====================================================================
 IO_MAP_ENTRY_SIZE equ 16
 
@@ -14,6 +14,7 @@ IO_MAP_ENTRY_SIZE equ 16
     dd %6
 %endmacro
 
+; the device table
 io_map_table:
     IOMAP iom_pit, 0x40, 0, IRQ_BASE + 0, pit_irq_handler, 0
     IOMAP iom_kbd, 0x60, 1, IRQ_BASE + 1, kbd_irq_handler, 0
@@ -24,7 +25,7 @@ iom_kbd: db "Keyboard ", 0
 iom_hdr: db "device     port        IRQ vec handler     owner", 10, 0
 iom_sp:  db "  ", 0
 
-; io_map_dump: print the whole table (evidence for the report)
+; io_map_dump: print every entry of the I/O map table
 io_map_dump:
     pushad
     mov esi, iom_hdr
@@ -57,7 +58,8 @@ io_map_dump:
     popad
     ret
 
-; io_map_find_irq: EAX = IRQ -> ESI = entry, or 0 if none
+; io_map_find_irq: look up a device by IRQ
+;   in: EAX = IRQ, out: ESI = entry or 0
 io_map_find_irq:
     push ecx
     mov esi, io_map_table
@@ -73,7 +75,8 @@ io_map_find_irq:
     pop ecx
     ret
 
-; io_map_set_owner: EAX = IRQ, EBX = owner id
+; io_map_set_owner: record which task owns an IRQ
+;   in: EAX = IRQ, EBX = owner id
 io_map_set_owner:
     push esi
     call io_map_find_irq

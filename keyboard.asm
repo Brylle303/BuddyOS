@@ -1,10 +1,9 @@
 ; =====================================================================
-; keyboard.asm - Requirement #17: keyboard driver (IRQ1)
-; The ISR only reads the scancode, translates it and pushes the
-; character into a circular buffer. The shell (kernel_idle) pops
-; characters with kbd_getc. One producer (ISR), one consumer (shell),
-; so no lock is needed. Enter = 10, Backspace = 8.
+; keyboard.asm - keyboard driver: reads keys on IRQ1 into a buffer
+; The ISR translates scancodes to ASCII and stores them in a circular
+; buffer; the shell reads them with kbd_getc. Enter = 10, Backspace = 8.
 ; =====================================================================
+; kbd_init: clear the controller and buffer, register the IRQ1 handler
 kbd_init:
 .drain:                             ; flush stale bytes in the controller
     in al, KBD_STATUS
@@ -24,7 +23,7 @@ kbd_init:
     call irq_register
     ret
 
-; kbd_irq_handler: ISR context. Never blocks, never allocates.
+; kbd_irq_handler: read a scancode, translate it, store it in the buffer
 kbd_irq_handler:
     in al, KBD_DATA
     cmp al, 0xE0                    ; extended prefix: skip the next byte
@@ -74,7 +73,8 @@ kbd_irq_handler:
     mov byte [kbd_shift], 0
     ret
 
-; kbd_buf_put: AL = char. Drops the key (and counts it) if the buffer is full.
+; kbd_buf_put: store a character (dropped and counted if the buffer is full)
+;   in: AL = char
 kbd_buf_put:
     mov ecx, [kbd_head]
     mov edx, ecx
@@ -89,7 +89,8 @@ kbd_buf_put:
     inc dword [kbd_overflow]
     ret
 
-; kbd_getc: non-blocking. EAX = char, or 0 if the buffer is empty.
+; kbd_getc: take one character from the buffer without waiting
+;   out: EAX = char, 0 if empty
 kbd_getc:
     mov edx, [kbd_tail]
     cmp edx, [kbd_head]
@@ -124,10 +125,11 @@ kbd_map_shift:
 %error "scancode tables must have 128 entries"
 %endif
 
+; driver state: buffer head/tail, overflow count, shift/extended flags
 kbd_head:     dd 0
 kbd_tail:     dd 0
 kbd_overflow: dd 0
-kbd_msg_hook: dd 0                  ; Milestone 12: post a message to the shell
+kbd_msg_hook: dd 0                  ; optional hook, called with each new key
 kbd_shift:    db 0
 kbd_ext:      db 0
 kbd_buffer:   times KBD_BUF_SIZE db 0

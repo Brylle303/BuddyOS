@@ -1,6 +1,6 @@
 ; =====================================================================
-; constants.inc - Part 3 (interrupt-driven I/O) shared constants
-; Included once, at the top of kernel.asm.
+; constants.inc - ports, vectors, selectors and frame offsets
+; Included once at the top of kernel.asm.
 ; =====================================================================
 SEL_CODE        equ 0x08            ; flat code selector (kernel.asm GDT)
 SEL_DATA        equ 0x10            ; flat data selector

@@ -1,6 +1,6 @@
 [BITS 16]
 [ORG 0x8000]
-%include "constants.inc"   ; Part 3: interrupt-driven I/O constants
+%include "constants.inc"   ; interrupt/IO constants
 
 kernel_entry_16:
     cli                     ; Disable interrupts before switching CPU modes
@@ -58,13 +58,9 @@ init_32:
     call print_string
     call newline
 
-    call check_memory       ; halts if the BIOS map says the pool is unusable
-    mov esi, msg_ok_mem
-    call print_string
-    call buddy_init         ; 2 MB user pool at 0x100000
-    call kmem_init          ; 64 KB kernel pool at 0x300000
+    call buddy_init         ; 2 MB pool at 0x100000
 
-    ; --- Part 3: interrupt-driven I/O (order matters) ---
+    ; --- Interrupt setup (order matters) ---
     call idt_init           ; 256 gates: exceptions, IRQs, default stub
     mov esi, msg_ok_idt
     call print_string
@@ -77,54 +73,10 @@ init_32:
     call kbd_init           ; IRQ1, circular key buffer
     mov esi, msg_ok_kbd
     call print_string
-    call ipc_boot           ; [IPC] mailboxes ready, pid 0 = shell
-    call tasks_init         ; [TASKS] current code = task 0
-    mov dword [kbd_msg_hook], kbd_to_ipc
-    mov esi, msg_ok_ipc     ; [IPC]
-    call print_string       ; [IPC]
     sti                     ; Enable interrupts
 
     call print_prompt
     jmp kernel_idle
-
-; check_memory: one usable BIOS (E820) region must cover the whole pool.
-; The boot sector stored the map at 0x500.
-E820_COUNT   equ 0x0500
-E820_ENTRIES equ 0x0504
-RAM_NEEDED_END equ 0x00310000    ; end of the kernel pool
-
-check_memory:
-    mov ecx, [E820_COUNT]
-    mov edi, E820_ENTRIES
-.next:
-    test ecx, ecx
-    jz .fail
-    cmp dword [edi + 16], 1         ; type 1 = usable RAM
-    jne .skip
-    cmp dword [edi + 4], 0          ; base above 4 GB
-    jne .skip
-    mov eax, [edi]                  ; base
-    cmp eax, POOL_BASE
-    ja .skip
-    cmp dword [edi + 12], 0         ; length of 4 GB or more
-    jne .ok
-    add eax, [edi + 8]              ; end of region
-    jc .ok
-    cmp eax, RAM_NEEDED_END
-    jae .ok
-.skip:
-    add edi, 24
-    dec ecx
-    jmp .next
-.ok:
-    ret
-.fail:
-    mov esi, msg_no_mem
-    call print_string
-.halt:
-    cli
-    hlt
-    jmp .halt
 
 ; --- Console routines ---
 
@@ -159,16 +111,8 @@ newline:
     mov al, 10
     jmp putchar
 
-; Print AL at the current cursor, handling '\n', '\r', wrap and scrolling.
-; Interrupts are off while the cursor changes, so tasks cannot collide.
+; Print AL at the current cursor, handling '\n', '\r', wrap and scrolling
 putchar:
-    pushfd
-    cli
-    call putchar_raw
-    popfd
-    ret
-
-putchar_raw:
     cmp al, 10              ; '\n'
     je .newline
     cmp al, 13              ; '\r'
@@ -346,112 +290,48 @@ erase_last_char:
 .done:
     ret
 
-; Print the command prompt, always after 2 blank lines
+; Print the command prompt
 print_prompt:
-    cmp byte [vga_col], 0   ; finish a half-written line first
-    je .gap
-    call newline
-.gap:
-    call newline            ; blank line 1
-    call newline            ; blank line 2
-    movzx eax, byte [mode]
-    mov esi, [prompt_table + eax*4]
+    mov esi, msg_prompt
     jmp print_string
 
-; Dispatch the command in cmd_buf according to the current mode
-;   MODE_MAIN: menu, version, credits, and 1/2/3 to open a feature
-;   MODE_MEM / MODE_IO / MODE_IPC: only that feature's commands
-; "back", "menu", "version" and "credits" work in every mode.
-MODE_MAIN equ 0
-MODE_MEM  equ 1
-MODE_IO   equ 2
-MODE_IPC  equ 3
-
-%macro ON_CMD 2                     ; literal, label to jump to on a match
-    mov esi, cmd_buf
-    mov edi, %1
-    call str_eq_ci
-    test al, al
-    jnz %2
-%endmacro
-
+; Dispatch the command in cmd_buf
 process_command:
     cmp byte [cmd_len], 0
     je .done
-    ON_CMD cmd_back_lit, .back
-    ON_CMD cmd_menu_lit, .menu
-    ON_CMD cmd_version_lit, .version
-    ON_CMD cmd_credits_lit, .credits
-
-    cmp byte [mode], MODE_MEM
-    je .memory
-    cmp byte [mode], MODE_IO
-    je .io
-    cmp byte [mode], MODE_IPC
-    je .ipc
-
-    ; --- main menu: a single digit 1-3 opens that feature ---
-    ON_CMD cmd_help_lit, .menu
-    cmp byte [cmd_len], 1
-    jne .need_mode
-    mov al, [cmd_buf]
-    sub al, '0'
-    cmp al, MODE_MEM
-    jb .need_mode
-    cmp al, MODE_IPC
-    ja .need_mode
-    mov [mode], al                  ; then fall into that mode, which
-    jmp process_command             ; prints its help for "1"/"2"/"3"
-
-.memory:
-    call mem_command                ; handles "help" and "1" itself
-    jc .wrong
-    ret
-
-.io:
-    ON_CMD cmd_help_lit, .io_help
-    call io_command
-    jc .wrong
-    ret
-.io_help:
-    mov word [cmd_buf], '2'         ; "2" + terminator = show I/O help
-    call io_command
-    ret
-
-.ipc:
-    ON_CMD cmd_help_lit, .ipc_help
-    ON_CMD cmd_three_lit, .ipc_help
-    call ipc_command
+    call mem_command        ; CF=0 if it was a memory command
     jnc .done
-    call task_command
-    jc .wrong
-    ret
-.ipc_help:
-    mov word [cmd_buf], '3'
-    call ipc_command
-    mov esi, tk_help
+    call io_command         ; CF=0 if it was an interrupt/IO command
+    jnc .done
+    mov esi, cmd_buf
+    mov edi, cmd_menu_lit
+    call str_eq_ci
+    test al, al
+    jnz .menu
+    mov esi, cmd_buf
+    mov edi, cmd_version_lit
+    call str_eq_ci
+    test al, al
+    jnz .version
+    mov esi, cmd_buf
+    mov edi, cmd_credits_lit
+    call str_eq_ci
+    test al, al
+    jnz .credits
+    mov esi, msg_unknown
     call print_string
-    mov esi, msg_back_hint
-    jmp print_string
-
-.back:
-    mov byte [mode], MODE_MAIN
+    jmp .done
 .menu:
-    mov byte [mode], MODE_MAIN
     mov esi, msg_menu
-    jmp print_string
+    call print_string
+    jmp .done
 .version:
     mov esi, msg_version
-    jmp print_string
+    call print_string
+    jmp .done
 .credits:
     mov esi, msg_credits
-    jmp print_string
-.need_mode:
-    mov esi, msg_need_mode
-    jmp print_string
-.wrong:
-    mov esi, msg_wrong_mode
-    jmp print_string
+    call print_string
 .done:
     ret
 
@@ -508,32 +388,19 @@ hex_digits db "0123456789ABCDEF"
 
 cmd_buf     times 64 db 0
 cmd_len     db 0
-mode        db 0            ; MODE_MAIN at boot
 
 ; --- Messages ---
 msg_kernel db "[Kernel Online: 32-bit Protected Mode]", 0
 msg_os1 db "Buddysoft BuddyOS [Version 1.000]", 0
 msg_os2 db "Buddysoft Corporation. All rights reserved.", 0
 
-msg_ok_mem db "[ OK ] BIOS memory map: buddy pools are usable", 10, 0
-msg_no_mem db "[FAIL] Not enough usable RAM for the buddy pools. Halted.", 10, 0
 msg_ok_idt db "[ OK ] IDT loaded (256 gates)", 10, 0
 msg_ok_pic db "[ OK ] PIC remapped: IRQ0-15 -> vectors 32-47", 10, 0
 msg_ok_pit db "[ OK ] PIT timer running at 100 Hz (IRQ0)", 10, 0
 msg_ok_kbd db "[ OK ] Keyboard driver ready (IRQ1)", 10, 0
-msg_ok_ipc db "[ OK ] IPC mailboxes ready (8 processes)", 10, 0   ; [IPC]
 
-prompt_table dd msg_prompt, msg_prompt_mem, msg_prompt_io, msg_prompt_ipc
-msg_prompt     db "C:\User> ", 0
-msg_prompt_mem db "C:\Memory> ", 0
-msg_prompt_io  db "C:\IO> ", 0
-msg_prompt_ipc db "C:\IPC> ", 0
-msg_need_mode  db "Unknown command. Type 1, 2 or 3 to open a feature, or menu", 10, 0
-msg_wrong_mode db "Unknown command in this mode. Type help, or back", 10, 0
-msg_back_hint  db "Type back to return to the main menu", 10, 0
-cmd_back_lit  db "back", 0
-cmd_help_lit  db "help", 0
-cmd_three_lit db "3", 0
+msg_prompt db "C:\User> ", 0
+msg_unknown db "Unknown command", 10, 0
 
 cmd_menu_lit db "menu", 0
 cmd_version_lit db "version", 0
@@ -543,7 +410,7 @@ msg_menu db "=== MENU ===", 10
          db "1. Buddy Memory Management", 10
          db "2. Interrupt Driven IO Management", 10
          db "3. IPC Message Passing", 10
-         db "Type 1, 2 or 3 to open a feature. Type back to return here.", 10, 0
+         db "Type 1 for memory commands, 2 for interrupt/IO commands (3 not yet implemented)", 10, 0
 
 msg_version db "Version 1.000 (build 2026)", 10, 0
 
@@ -555,24 +422,18 @@ msg_credits db "=== CREDITS ===", 10
             db "CPE 3106", 10, 0
 
 ; --- Buddy memory management ---
-%include "kmem.asm"      ; kernel pool
 %include "buddy.asm"
 %include "memcmd.asm"
 
-; --- Interrupt-driven I/O management (Part 3) ---
+; --- Interrupt and I/O drivers ---
 %include "irq_ctl.asm"
 %include "idt.asm"
 %include "pic.asm"
 %include "isr.asm"
 %include "pit.asm"
-%include "syscall.asm"
 %include "keyboard.asm"
 %include "io_map.asm"
 %include "iocmd.asm"
-
-; --- IPC message passing ---                                   ; [IPC]
-%include "msgpassing.asm"                                        ; [IPC]
-%include "tasking.asm"                                           ; [TASKS]
 
 ; Pad kernel to exactly 24576 bytes (48 sectors) so INT 13h reads cleanly
 times 24576 - ($ - $$) db 0

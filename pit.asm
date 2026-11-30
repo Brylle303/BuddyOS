@@ -1,7 +1,8 @@
 ; =====================================================================
-; pit.asm - Requirement #16: timer driver (PIT channel 0, IRQ0)
-; 100 Hz tick, 32-bit tick counter, hook for the future scheduler.
+; pit.asm - timer driver: ticks 100 times per second on IRQ0
+; Counts ticks and has a hook for the future scheduler.
 ; =====================================================================
+; pit_init: set the timer to 100 Hz and register the IRQ0 handler
 pit_init:
     mov al, 0x34                    ; ch0, lobyte/hibyte, mode 2, binary
     out PIT_CMD, al
@@ -16,12 +17,18 @@ pit_init:
     call irq_register
     ret
 
-; pit_irq_handler: ISR context, keep it short.
+; pit_irq_handler: count one tick, then call the scheduler hook if set
 pit_irq_handler:
-    inc dword [tick_count]          ; isr.asm runs sched_hook after the EOI
+    inc dword [tick_count]
+    mov eax, [sched_hook]           ; scheduler installs itself here later
+    test eax, eax
+    jz .done
+    call eax
+.done:
     ret
 
-; pit_sleep_ticks: EAX = ticks to wait. Needs interrupts enabled.
+; pit_sleep_ticks: wait for a number of ticks (interrupts must be on)
+;   in: EAX = ticks
 pit_sleep_ticks:
     push ebx
     mov ebx, [tick_count]
@@ -35,4 +42,4 @@ pit_sleep_ticks:
     ret
 
 tick_count: dd 0
-sched_hook: dd 0                   ; called after each timer EOI
+sched_hook: dd 0

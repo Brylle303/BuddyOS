@@ -1,13 +1,14 @@
 ; =====================================================================
-; irq_ctl.asm - Requirement #19: interrupt enable/disable control
-; Save/restore EFLAGS so critical sections nest correctly
-; (buddy.asm uses the same pushfd / cli / popfd pattern).
+; irq_ctl.asm - turn interrupts off and back on around critical code
+; Saves EFLAGS so nested sections restore the right state.
 ; =====================================================================
+; IRQ_SAVE: save EFLAGS and disable interrupts
 %macro IRQ_SAVE 0
     pushfd
     cli
 %endmacro
 
+; IRQ_RESTORE: restore the saved EFLAGS (interrupts return to their old state)
 %macro IRQ_RESTORE 0
     popfd
 %endmacro
