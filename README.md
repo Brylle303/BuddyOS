@@ -13,9 +13,9 @@
 
 BuddyOS is an educational operating system written entirely in x86 assembly. It
 boots via the BIOS, switches the CPU into **32-bit protected mode**, and initializes
-a **VGA text-mode** console. Its end goal is to implement a **buddy memory
-allocator** — power-of-two block splitting and coalescing — as the core of its
-memory management subsystem.
+a **VGA text-mode** console. Beyond the **buddy memory allocator** (power-of-two
+block splitting and coalescing), it now also provides IPC message passing,
+preemptive tasking, and an INT 0x80 syscall gate.
 
 ## Features
 
@@ -46,7 +46,7 @@ memory management subsystem.
 ```
 BuddyOS/
 ├── boot.asm        # 16-bit real-mode bootloader (loads kernel, jumps to 0x8000)
-├── kernel.asm      # 32-bit protected-mode kernel entry (GDT, VGA output)
+├── kernel.asm      # 32-bit protected-mode kernel entry (GDT, VGA, drivers, IPC/tasking glue)
 ├── buddy.asm       # Buddy memory allocator (2 MB user pool)
 ├── memcmd.asm      # Shell commands for the allocator
 ├── kmem.asm        # Kernel buddy pool (64 KB; IPC table + task stacks)
@@ -75,8 +75,9 @@ BuddyOS/
 2. `boot.asm` reads 37 sectors (the kernel) to `0x0000:0x8000` via `INT 0x13` and enables A20.
 3. `kernel.asm` loads the GDT, sets the `CR0` protection-enable bit, and far-jumps into 32-bit mode.
 4. Segment registers and the stack (`0x90000`) are initialized.
-5. The screen is cleared, the banner is printed, then the allocator, IDT, PIC, PIT timer
-   and keyboard driver are initialised and interrupts are enabled.
+5. The screen is cleared, the banner is printed, then the user/kernel allocators, IDT,
+   PIC, PIT timer, keyboard, IPC and tasking subsystems are initialised, the INT 0x80
+   gate is registered, and interrupts are enabled.
 6. The kernel idles with `hlt`; each key press raises IRQ1, the ISR pushes the character
    into the key buffer, and the shell pops it and runs the command on Enter.
 
@@ -110,7 +111,7 @@ BuddyOS/
 | 32 | IRQ0 PIT timer |
 | 33 | IRQ1 keyboard |
 | 39 / 47 | IRQ7 / IRQ15, spurious detection via the PIC ISR register |
-| 48-127 | Default stub (counted as unhandled) |
+| 48-127, 129-255 | Default stub (counted as unhandled) |
 | 128 (0x80) | Syscall gate (INT 0x80): alloc/free/send/recv/yield |
 
 ### Device I/O Map
@@ -135,6 +136,8 @@ CF set means error, with the code in EAX (1 zero size, 2 too big, 3 out of memor
 | `0x7C00` | Boot sector |
 | `0x8000`-`0xDFFF` | Kernel |
 | `0x20000`-`0x27FFF` | Allocator map |
+| `0x28000`-`0x28FFF` | User pool freed map |
+| `0x2C000`-`0x2C3FF` | Kernel pool map |
 | below `0x90000` | Stack |
 | `0x100000`-`0x2FFFFF` | Buddy pool (2 MB) |
 | `0x300000`-`0x30FFFF` | Kernel pool (64 KB, IPC table + task stacks) |
@@ -187,7 +190,6 @@ qemu-system-i386 -drive format=raw,file=os-image.bin
 - [x] GDT + 32-bit protected mode
 - [x] VGA text-mode output
 - [x] A20 line enable
-- [ ] BIOS E820 physical memory map
 - [x] Buddy memory allocator (split / coalesce / alloc / free)
 - [x] IDT + PIC + exception/IRQ handling
 - [x] PIT timer driver (IRQ0)
@@ -196,7 +198,6 @@ qemu-system-i386 -drive format=raw,file=os-image.bin
 - [x] IPC message passing
 - [x] Preemptive tasking
 - [x] INT 0x80 syscall gate
-- [ ] Allocator visualizer
 
 ## Team — Deadlockz
 
