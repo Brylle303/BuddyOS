@@ -64,7 +64,7 @@ BuddyOS/
 ├── iocmd.asm       # Shell commands for interrupt/IO (menu option 2)
 ├── build.bat       # Assembles both files, links image, launches QEMU
 ├── boot.bin        # Assembled bootloader (512 bytes)
-├── kernel.bin      # Assembled kernel (24576 bytes)
+├── kernel.bin      # Assembled kernel (18944 bytes)
 ├── os-image.bin    # Combined bootable disk image (boot.bin + kernel.bin)
 └── README.md
 ```
@@ -72,7 +72,7 @@ BuddyOS/
 ## Boot Flow
 
 1. BIOS loads the boot sector at `0x7C00`.
-2. `boot.asm` reads 48 sectors (the kernel) to `0x0000:0x8000` via `INT 0x13` and enables A20.
+2. `boot.asm` reads 37 sectors (the kernel) to `0x0000:0x8000` via `INT 0x13` and enables A20.
 3. `kernel.asm` loads the GDT, sets the `CR0` protection-enable bit, and far-jumps into 32-bit mode.
 4. Segment registers and the stack (`0x90000`) are initialized.
 5. The screen is cleared, the banner is printed, then the allocator, IDT, PIC, PIT timer

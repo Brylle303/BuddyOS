@@ -451,4 +451,4 @@ msg_credits db "=== CREDITS ===", 10
 %include "iocmd.asm"
 
 ; Pad kernel to exactly 24576 bytes (48 sectors) so INT 13h reads cleanly
-times 24576 - ($ - $$) db 0
+times 37 * 512 - ($ - $$) db 0
