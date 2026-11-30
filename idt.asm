@@ -1,6 +1,4 @@
-; =====================================================================
-; idt.asm - builds and loads the Interrupt Descriptor Table (IDT)
-; =====================================================================
+; idt.asm - builds and loads the 256-entry Interrupt Descriptor Table.
 
 ; idt_set_gate: write one gate into the IDT.
 ;   in: EAX = vector, EBX = handler address, DL = gate type

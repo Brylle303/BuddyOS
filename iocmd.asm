@@ -1,10 +1,6 @@
-; =====================================================================
-; iocmd.asm - shell commands for interrupt/IO features (menu option 2)
-; Included by kernel.asm after memcmd.asm (uses its PRINT macro).
-; 
-; io_command: runs cmd_buf if it is an I/O command.
-;   out: CF=0 handled | CF=1 not an I/O command. Preserves registers.
-; =====================================================================
+; iocmd.asm - shell commands for the interrupt/IO features (menu option 2).
+;
+; io_command: CF=0 handled | CF=1 not an I/O command. Preserves registers.
 %macro IOCMD 2                      ; literal, handler label
     mov esi, cmd_buf
     mov edi, %%lit

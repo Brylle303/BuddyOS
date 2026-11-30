@@ -1,5 +1,5 @@
-; memcmd.asm - memory commands for the BuddyOS shell
-; Included by kernel.asm after buddy.asm.
+; memcmd.asm - shell commands for the buddy allocator (alloc, free, list, dump).
+
 bits 32
 
 MAX_NAMES  equ 16
@@ -63,12 +63,12 @@ mem_done:                           ; every command ends here
     clc
     ret
 
-; ---- ALLOC name size ------------------------------------------------
+; --- ALLOC name size ---
 cmd_alloc:
     mov edi, word1
-    call next_word                  ; name
+    call next_word
     mov edi, word2
-    call next_word                  ; size
+    call next_word
     cmp byte [word2], 0
     je .usage
     call extra_words
@@ -78,10 +78,10 @@ cmd_alloc:
 
     call find_name
     jnc .in_use
-    call find_empty                 ; EBX = table entry
+    call find_empty
     jc .table_full
 
-    call parse_size                 ; EAX = bytes
+    call parse_size
     jc .bad_size
     mov ecx, eax
     call buddy_alloc
@@ -118,7 +118,7 @@ cmd_alloc:
     call print_error
     jmp mem_done
 
-; ---- FREE name ------------------------------------------------------
+; --- FREE name ---
 cmd_free:
     mov edi, word1
     call next_word
@@ -128,7 +128,7 @@ cmd_free:
     jne .usage
     cmp byte [word1 + NAME_LEN], 0
     jne .unknown
-    call find_name                  ; EBX = entry
+    call find_name
     jc .unknown
     mov eax, [ebx + 12]
     call buddy_free
@@ -150,13 +150,13 @@ cmd_free:
     call print_error
     jmp mem_done
 
-; ---- FREEADDR hex : free a raw address, to show pointer checks ------
+; --- FREEADDR hex : free a raw address, to show pointer checks ---
 cmd_freeaddr:
     mov edi, word1
     call next_word
     call extra_words
     jne .usage
-    call parse_hex                  ; EAX = address
+    call parse_hex
     jc .usage
     mov ecx, eax
     call buddy_free
@@ -181,7 +181,7 @@ cmd_freeaddr:
     call print_error
     jmp mem_done
 
-; ---- LIST / DUMP / RESET / HELP -------------------------------------
+; --- LIST / DUMP / RESET / HELP ---
 cmd_list:
     mov ebx, table
     xor ecx, ecx
@@ -223,7 +223,7 @@ cmd_help:
     PRINT {"Other commands: menu, version, credits", 10}
     jmp mem_done
 
-; ---- output helpers -------------------------------------------------
+; --- output helpers ---
 ; print_entry: EBX = table entry
 print_entry:
     pushad
@@ -267,7 +267,7 @@ e3: db "out of memory (no free block is large enough)", 0
 e4: db "bad pointer (not the start of an allocated block)", 0
 e5: db "double free (block is already free)", 0
 
-; ---- name table -----------------------------------------------------
+; --- name table ---
 ; find_name: look up word1. CF=0 EBX=entry | CF=1 not found
 find_name:
     mov ebx, table
@@ -301,7 +301,7 @@ find_empty:
     clc
     ret
 
-; ---- parsing --------------------------------------------------------
+; --- parsing ---
 ; next_word: copy the next word at ESI into the 12-byte buffer EDI
 ; (zero filled, extra characters dropped). Advances ESI.
 next_word:
@@ -460,7 +460,7 @@ parse_hex:
     pop ecx
     ret
 
-; ---- console glue for buddy.asm (it expects these names) ------------
+; --- console glue for buddy.asm (it expects these names) ---
 kputc:                              ; AL = character
     push eax                        ; putchar changes EAX
     call putchar

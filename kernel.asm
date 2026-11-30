@@ -1,10 +1,11 @@
+; kernel.asm - kernel entry: switches to 32-bit protected mode and initializes drivers and the shell.
 [BITS 16]
 [ORG 0x8000]
-%include "constants.inc"   ; interrupt/IO constants
+%include "constants.inc"            ; interrupt/IO constants
 
 kernel_entry_16:
-    cli                     ; Disable interrupts before switching CPU modes
-    lgdt [gdt_descriptor]   ; Load Global Descriptor Table
+    cli
+    lgdt [gdt_descriptor]
 
     ; Set PE (Protection Enable) bit in CR0
     mov eax, cr0
@@ -16,13 +17,13 @@ kernel_entry_16:
 
 ; --- Minimal Flat 32-Bit GDT ---
 gdt_start:
-    dq 0x0000000000000000   ; Null descriptor (required)
+    dq 0x0000000000000000           ; Null descriptor (required)
 
-gdt_code:                   ; Selector 0x08: Base=0, Limit=4GB, Executable/Readable
+gdt_code:                           ; Selector 0x08: Base=0, Limit=4GB, Executable/Readable
     dw 0xFFFF, 0x0000
     db 0x00, 10011010b, 11001111b, 0x00
 
-gdt_data:                   ; Selector 0x10: Base=0, Limit=4GB, Read/Write
+gdt_data:                           ; Selector 0x10: Base=0, Limit=4GB, Read/Write
     dw 0xFFFF, 0x0000
     db 0x00, 10010010b, 11001111b, 0x00
 gdt_end:
@@ -31,18 +32,17 @@ gdt_descriptor:
     dw gdt_end - gdt_start - 1
     dd gdt_start
 
-; 32-Bit Protected Mode Kernel
 [BITS 32]
 init_32:
-    mov ax, 0x10            ; Load data segment selector (0x10) into all data segments
+    mov ax, 0x10                    ; Load data segment selector (0x10) into all data segments
     mov ds, ax
     mov es, ax
     mov fs, ax
     mov gs, ax
     mov ss, ax
-    mov esp, 0x90000        ; Set stack pointer at 576 KB mark
+    mov esp, 0x90000                ; Set stack pointer at 576 KB mark
 
-    cld                     ; Clear direction flag so string ops go forward
+    cld                             ; Clear direction flag so string ops go forward
 
     call clear_screen
 
@@ -58,22 +58,22 @@ init_32:
     call print_string
     call newline
 
-    call buddy_init         ; 2 MB pool at 0x100000
+    call buddy_init                 ; 2 MB pool at 0x100000
 
     ; --- Interrupt setup (order matters) ---
-    call idt_init           ; 256 gates: exceptions, IRQs, default stub
+    call idt_init                   ; 256 gates: exceptions, IRQs, default stub
     mov esi, msg_ok_idt
     call print_string
-    call pic_remap          ; IRQ0-15 -> vectors 32-47, all masked
+    call pic_remap                  ; IRQ0-15 -> vectors 32-47, all masked
     mov esi, msg_ok_pic
     call print_string
-    call pit_init           ; IRQ0, 100 Hz tick
+    call pit_init                   ; IRQ0, 100 Hz tick
     mov esi, msg_ok_pit
     call print_string
-    call kbd_init           ; IRQ1, circular key buffer
+    call kbd_init                   ; IRQ1, circular key buffer
     mov esi, msg_ok_kbd
     call print_string
-    sti                     ; Enable interrupts
+    sti
 
     call print_prompt
     jmp kernel_idle
@@ -106,29 +106,28 @@ print_string:
     pop eax
     ret
 
-; Move the cursor to the start of the next line
 newline:
     mov al, 10
     jmp putchar
 
 ; Print AL at the current cursor, handling '\n', '\r', wrap and scrolling
 putchar:
-    cmp al, 10              ; '\n'
+    cmp al, 10                      ; '\n'
     je .newline
-    cmp al, 13              ; '\r'
+    cmp al, 13                      ; '\r'
     je .cr
     push ebx
     push ecx
     push edi
-    mov cl, al              ; Save char
+    mov cl, al
     movzx eax, byte [vga_row]
     imul eax, 80
     movzx ebx, byte [vga_col]
     add eax, ebx
-    shl eax, 1              ; 2 bytes per cell
+    shl eax, 1                      ; 2 bytes per cell
     add eax, 0xB8000
     mov edi, eax
-    mov al, cl              ; Restore char
+    mov al, cl
     mov ah, [vga_attr]
     mov [edi], ax
     inc byte [vga_col]
@@ -215,7 +214,7 @@ print_dec:
 .convert:
     xor edx, edx
     div ebx
-    push edx                ; Save digit
+    push edx
     inc ecx
     test eax, eax
     jnz .convert
@@ -237,9 +236,9 @@ print_dec:
 
 ; shell_input_char: AL = character popped from the key buffer
 shell_input_char:
-    cmp al, 10              ; Enter
+    cmp al, 10                      ; Enter
     je .enter
-    cmp al, 8               ; Backspace
+    cmp al, 8                       ; Backspace
     je .backspace
     mov bl, [cmd_len]
     cmp bl, 63
@@ -254,7 +253,7 @@ shell_input_char:
     call newline
     movzx ecx, byte [cmd_len]
     mov byte [cmd_buf + ecx], 0
-    call process_command    ; runs here, with interrupts enabled
+    call process_command            ; runs here, with interrupts enabled
     mov byte [cmd_len], 0
     call print_prompt
     ret
@@ -290,7 +289,6 @@ erase_last_char:
 .done:
     ret
 
-; Print the command prompt
 print_prompt:
     mov esi, msg_prompt
     jmp print_string
@@ -299,9 +297,9 @@ print_prompt:
 process_command:
     cmp byte [cmd_len], 0
     je .done
-    call mem_command        ; CF=0 if it was a memory command
+    call mem_command                ; CF=0 if it was a memory command
     jnc .done
-    call io_command         ; CF=0 if it was an interrupt/IO command
+    call io_command                 ; CF=0 if it was an interrupt/IO command
     jnc .done
     mov esi, cmd_buf
     mov edi, cmd_menu_lit
@@ -367,23 +365,23 @@ str_eq_ci:
     ret
 
 kernel_idle:
-    cli                     ; check the buffer without racing the ISR
+    cli                             ; check the buffer without racing the ISR
     mov eax, [kbd_head]
     cmp eax, [kbd_tail]
     jne .input
-    sti                     ; STI takes effect after HLT starts,
-    hlt                     ; so a key press cannot be missed
+    sti                             ; STI takes effect after HLT starts,
+    hlt                             ; so a key press cannot be missed
     jmp kernel_idle
 .input:
     sti
-    call kbd_getc           ; EAX = character from the IRQ1 buffer
+    call kbd_getc
     call shell_input_char
     jmp kernel_idle
 
 ; Console state and strings
 vga_row    db 0
 vga_col    db 0
-vga_attr   db 0x0F          ; White text on black background
+vga_attr   db 0x0F                  ; White text on black background
 hex_digits db "0123456789ABCDEF"
 
 cmd_buf     times 64 db 0

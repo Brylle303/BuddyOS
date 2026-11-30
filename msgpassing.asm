@@ -1,33 +1,4 @@
-; ============================================================
-; msgpassing.asm - BuddyOS IPC: message passing (NASM, 32-bit)
-;
-; SELF-CONTAINED: needs no other BuddyOS file (except the optional
-; ipc_dump uses the kernel print routines). All names start with
-; ipc_ / msg_ / IPC_ so they will not clash with other modules.
-;
-; Calling convention (C "cdecl"): push args right-to-left, result in
-; EAX, CALLER cleans the stack (add esp, N). EBX/ESI/EDI/EBP preserved.
-; EAX, ECX, EDX are clobbered -> an ISR must pushad/popad around calls.
-;
-; INTERRUPT SAFE: every queue/state change runs with interrupts off
-; (pushfd/cli ... popfd), so a keyboard or timer ISR can never see a
-; half-updated mailbox. Flags (IF) are restored, never forced on.
-;
-;   ipc_init()                                -> 0
-;   ipc_register(name_ptr)                    -> pid | IPC_ERR_NOSLOT
-;   ipc_unregister(pid)                       -> 0   | IPC_ERR_BADPID
-;   msg_send(from, to, type, data_ptr, len)   -> 0   | error
-;        from = IPC_FROM_ISR (255) lets an interrupt handler post a
-;        message without being a registered process.
-;   msg_recv(pid, msg_ptr)         non-blocking -> 0 | error
-;   msg_recv_wait(pid, msg_ptr)    blocking     -> 0 | error
-;   msg_pending(pid)                          -> count | IPC_ERR_BADPID
-;   ipc_set_yield(fn_ptr)   scheduler hook (0 = none)
-;
-; Memory: the mailbox table (3 KB, a 4 KB buddy block) is allocated by
-; ipc_boot; ipc_table holds its address. "ipc test" temporarily points
-; ipc_table at its own block.
-; ============================================================
+; msgpassing.asm - interrupt-safe message passing with per-process mailboxes and blocking/non-blocking receive.
 
 IPC_MAX_PROCS    equ 8
 IPC_MAILBOX_LEN  equ 8
@@ -65,12 +36,12 @@ IPC_P_BOX        equ 32
 IPC_P_SIZE       equ 32 + IPC_MAILBOX_LEN * IPC_MSG_SIZE
 
 ipc_yield_hook   dd 0
-ipc_table        dd 0                ; address of the mailbox table
+ipc_table        dd 0               ; address of the mailbox table
 
-; ---- internal: EAX = pid -> EAX = proc pointer, or 0 if invalid/free
+; --- internal: EAX = pid -> EAX = proc pointer, or 0 if invalid/free ---
 _ipc_get:
     cmp eax, IPC_MAX_PROCS
-    jae .bad                         ; unsigned: also rejects negatives
+    jae .bad                        ; unsigned: also rejects negatives
     imul eax, IPC_P_SIZE
     add eax, [ipc_table]
     cmp dword [eax + IPC_P_STATE], IPC_PROC_FREE
@@ -80,7 +51,7 @@ _ipc_get:
     xor eax, eax
     ret
 
-; ---- int ipc_init(void)
+; --- int ipc_init(void) ---
 ipc_init:
     push edi
     pushfd
@@ -96,7 +67,7 @@ ipc_init:
     xor eax, eax
     ret
 
-; ---- int ipc_register(const char *name)
+; --- int ipc_register(const char *name) ---
 ipc_register:
     push ebp
     mov ebp, esp
@@ -104,7 +75,7 @@ ipc_register:
     push esi
     push edi
     pushfd
-    cli                              ; claim the slot without being preempted
+    cli                             ; claim the slot without being preempted
     xor ecx, ecx
 .scan:
     cmp ecx, IPC_MAX_PROCS
@@ -120,7 +91,7 @@ ipc_register:
     mov dword [eax + IPC_P_HEAD], 0
     mov dword [eax + IPC_P_TAIL], 0
     mov dword [eax + IPC_P_COUNT], 0
-    mov esi, [ebp + 8]               ; name
+    mov esi, [ebp + 8]
     lea edi, [eax + IPC_P_NAME]
     mov edx, IPC_NAME_LEN - 1
 .copy:
@@ -136,8 +107,8 @@ ipc_register:
     jmp .copy
 .term:
     mov byte [edi], 0
-    mov dword [eax + IPC_P_STATE], IPC_PROC_READY   ; publish last
-    mov eax, ecx                     ; return pid
+    mov dword [eax + IPC_P_STATE], IPC_PROC_READY
+    mov eax, ecx
     jmp .out
 .noslot:
     mov eax, IPC_ERR_NOSLOT
@@ -149,7 +120,7 @@ ipc_register:
     pop ebp
     ret
 
-; ---- int ipc_unregister(int pid)
+; --- int ipc_unregister(int pid) ---
 ipc_unregister:
     mov eax, [esp + 4]
     pushfd
@@ -169,7 +140,7 @@ ipc_unregister:
     popfd
     ret
 
-; ---- int msg_send(int from, int to, int type, const void *data, uint len)
+; --- int msg_send(int from, int to, int type, const void *data, uint len) ---
 msg_send:
     push ebp
     mov ebp, esp
@@ -177,15 +148,15 @@ msg_send:
     push esi
     push edi
     pushfd
-    cli                              ; ---- critical section begins
+    cli                             ; ---- critical section begins
     ; [ebp+8]=from [ebp+12]=to [ebp+16]=type [ebp+20]=data [ebp+24]=len
     mov eax, [ebp + 12]
     call _ipc_get
     test eax, eax
     jz .badpid
-    mov ebx, eax                     ; ebx = destination proc
+    mov ebx, eax
     cmp dword [ebp + 8], IPC_FROM_ISR
-    je .sender_ok                    ; interrupt handlers need no mailbox
+    je .sender_ok                   ; interrupt handlers need no mailbox
     mov eax, [ebp + 8]
     call _ipc_get
     test eax, eax
@@ -199,7 +170,7 @@ msg_send:
 
     mov eax, [ebx + IPC_P_TAIL]
     imul eax, IPC_MSG_SIZE
-    lea edi, [ebx + IPC_P_BOX + eax] ; edi = slot to write
+    lea edi, [ebx + IPC_P_BOX + eax]
     mov eax, [ebp + 8]
     mov [edi + IPC_M_SENDER], eax
     mov eax, [ebp + 16]
@@ -208,9 +179,9 @@ msg_send:
     mov esi, [ebp + 20]
     add edi, IPC_M_DATA
     cld
-    rep movsb                        ; copy len bytes (ecx = len)
+    rep movsb                       ; copy len bytes (ecx = len)
 
-    mov eax, [ebx + IPC_P_TAIL]      ; tail = (tail + 1) % LEN
+    mov eax, [ebx + IPC_P_TAIL]     ; tail = (tail + 1) % LEN
     inc eax
     cmp eax, IPC_MAILBOX_LEN
     jb .tail_ok
@@ -220,7 +191,7 @@ msg_send:
     inc dword [ebx + IPC_P_COUNT]
     cmp dword [ebx + IPC_P_STATE], IPC_PROC_BLOCKED
     jne .sent
-    mov dword [ebx + IPC_P_STATE], IPC_PROC_READY    ; wake the receiver
+    mov dword [ebx + IPC_P_STATE], IPC_PROC_READY  ; wake the receiver
 .sent:
     xor eax, eax
     jmp .out
@@ -233,14 +204,14 @@ msg_send:
 .size:
     mov eax, IPC_ERR_SIZE
 .out:
-    popfd                            ; ---- critical section ends
+    popfd                           ; ---- critical section ends
     pop edi
     pop esi
     pop ebx
     pop ebp
     ret
 
-; ---- internal: EAX = pid, EDX = out ptr -> EAX = result.
+; --- internal: EAX = pid, EDX = out ptr -> EAX = result. ---
 ;      NO interrupt handling: callers must already have done cli.
 _msg_recv_core:
     push ebx
@@ -259,7 +230,7 @@ _msg_recv_core:
     mov ecx, IPC_MSG_SIZE / 4
     cld
     rep movsd
-    mov eax, [ebx + IPC_P_HEAD]      ; head = (head + 1) % LEN
+    mov eax, [ebx + IPC_P_HEAD]     ; head = (head + 1) % LEN
     inc eax
     cmp eax, IPC_MAILBOX_LEN
     jb .head_ok
@@ -280,7 +251,7 @@ _msg_recv_core:
     pop ebx
     ret
 
-; ---- int msg_recv(int pid, msg_t *out)        (non-blocking)
+; --- int msg_recv(int pid, msg_t *out)        (non-blocking) ---
 msg_recv:
     mov eax, [esp + 4]
     mov edx, [esp + 8]
@@ -290,7 +261,7 @@ msg_recv:
     popfd
     ret
 
-; ---- int msg_recv_wait(int pid, msg_t *out)   (blocking)
+; --- int msg_recv_wait(int pid, msg_t *out)   (blocking) ---
 ; Checks the mailbox and marks the task BLOCKED in ONE critical section,
 ; so a message that arrives in between can never be missed (no lost
 ; wake-up). Then calls the yield hook and retries. With no hook it
@@ -313,11 +284,11 @@ msg_recv_wait:
     test eax, eax
     jz .bad
     mov dword [eax + IPC_P_STATE], IPC_PROC_BLOCKED
-    popfd                            ; interrupts back; wake-ups now visible
+    popfd                           ; interrupts back; wake-ups now visible
     mov ebx, [ipc_yield_hook]
     test ebx, ebx
     jz .nohook
-    call ebx                         ; run other tasks
+    call ebx
     jmp .try
 .nohook:
     mov eax, [ebp + 8]
@@ -336,7 +307,7 @@ msg_recv_wait:
     popfd
     test eax, eax
     jnz .out
-    push eax                         ; got a message: mark READY
+    push eax                        ; got a message: mark READY
     mov eax, [ebp + 8]
     call _ipc_get
     test eax, eax
@@ -349,7 +320,7 @@ msg_recv_wait:
     pop ebp
     ret
 
-; ---- int msg_pending(int pid)
+; --- int msg_pending(int pid) ---
 msg_pending:
     mov eax, [esp + 4]
     call _ipc_get
@@ -361,14 +332,13 @@ msg_pending:
     mov eax, IPC_ERR_BADPID
     ret
 
-; ---- void ipc_set_yield(void (*fn)(void))
+; --- void ipc_set_yield(void (*fn)(void)) ---
 ipc_set_yield:
     mov eax, [esp + 4]
     mov [ipc_yield_hook], eax
     ret
 
-; ---- void ipc_dump(void) - mailbox status for demos/commands.
-; Uses the kernel's print_string (ESI), print_dec (EAX) and newline.
+; --- void ipc_dump(void) - mailbox status for demos/commands. ---
 ipc_dump:
     push ebx
     push esi
@@ -419,17 +389,8 @@ _ipc_s_ready   db "READY", 0
 _ipc_s_blocked db "BLOCKED", 0
 
 
-; ############################################################
-; PART 2 - SELF-TEST  (run with the shell command: ipc test)
-; ############################################################
-; ============================================================
-; msgpassing_test.asm - boot-time self-test for msgpassing.asm
-; Call  ipc_selftest  once from your kernel. It prints PASS/FAIL.
-;
-; Wrappers around the kernel's print routines. They PRESERVE EAX,
-; because the test reads msg_send/msg_recv results after printing
-; (the kernel's own newline/putchar clobber EAX).
-; ============================================================
+; --- PART 2: self-test (run with the shell command "ipc test") ---
+; self-test: call ipc_selftest from the kernel; it prints PASS/FAIL.
 t_str:   jmp print_string
 t_dec:   jmp print_dec
 t_nl:
@@ -437,7 +398,7 @@ t_nl:
     call newline
     pop eax
     ret
-t_sdec:                              ; signed decimal, preserves EAX
+t_sdec:                             ; signed decimal, preserves EAX
     test eax, eax
     jns print_dec
     push eax
@@ -497,7 +458,6 @@ ts_yield:
     ret
 
 ; helper: msg_send(from, to, type, data, len)  (args already in regs)
-; macro keeps the test readable
 %macro SEND 5
     push dword %5
     push %4
@@ -511,13 +471,13 @@ ts_yield:
 ipc_selftest:
     push ebp
     mov ebp, esp
-    sub esp, IPC_MSG_SIZE            ; local message buffer at [ebp-44]
+    sub esp, IPC_MSG_SIZE           ; local message buffer at [ebp-44]
     pushad
     mov esi, ts_hdr
     call t_str
     call t_nl
 
-    mov eax, [ipc_yield_hook]        ; remember the real scheduler hook
+    mov eax, [ipc_yield_hook]       ; remember the real scheduler hook
     mov [ts_saved_hook], eax
     call ipc_init
     push ts_na
@@ -670,7 +630,7 @@ ipc_selftest:
     lea esi, [ebp - IPC_MSG_SIZE + IPC_M_DATA]
     call t_str
     call t_nl
-    push dword [ts_saved_hook]       ; put the real hook back
+    push dword [ts_saved_hook]      ; put the real hook back
     call ipc_set_yield
     add esp, 4
 
@@ -689,18 +649,12 @@ ipc_selftest:
     ret
 
 
-; ############################################################
-; PART 3 - SHELL COMMANDS  (menu option 3)
-; ############################################################
-; =====================================================================
-; ipccmd.asm - shell commands for IPC message passing (menu option 3)
-;
-; ipc_command : same contract as mem_command / io_command
-;               in : cmd_buf (zero-terminated)   out: CF=0 handled, CF=1 not mine
-; ipc_boot    : (re)initialise IPC and register pid 0 = "shell"
+; --- PART 3: shell commands (menu option 3) ---
+; ipc_command: same contract as mem_command / io_command.
+;   in: cmd_buf (zero-terminated)   out: CF=0 handled | CF=1 not mine
+; ipc_boot: (re)initialise IPC and register pid 0 = "shell".
 ; Needs the kernel's print_string / print_dec / newline / cmd_buf.
 ; Process ids are single digits 0-7 (IPC_MAX_PROCS = 8).
-; =====================================================================
 
 ic_from     dd 0
 ic_to       dd 0
@@ -734,26 +688,26 @@ ic_m_from    db "Message from pid ", 0
 ic_m_colon   db ": ", 0
 ic_m_reset   db "(The test used its own table: your processes are unchanged)", 10, 0
 
-; ---- void ipc_boot(void)   call after kmem_init
+; --- void ipc_boot(void)   call after kmem_init ---
 ipc_boot:
     cmp dword [ipc_table], 0
     jne .have_table
     mov eax, IPC_P_SIZE * IPC_MAX_PROCS
-    call kmem_alloc                  ; a fresh pool cannot fail here
+    call kmem_alloc                 ; a fresh pool cannot fail here
     mov [ipc_table], eax
 .have_table:
     call ipc_init
     push ic_s_shell
-    call ipc_register                ; becomes pid 0
+    call ipc_register               ; becomes pid 0
     add esp, 4
     ret
 
-; ---- keyboard hook (runs inside IRQ1). AL = character. Posts it with
+; --- keyboard hook (runs inside IRQ1). AL = character. Posts it with ---
 ; sender 255 to the process named "keys", if there is one.
 kbd_to_ipc:
     pushad
     mov [ic_key], al
-    xor ebp, ebp                     ; pid being checked
+    xor ebp, ebp
 .scan:
     mov eax, ebp
     call _ipc_get
@@ -771,28 +725,28 @@ kbd_to_ipc:
     popad
     ret
 .found:
-    push dword 2                     ; len (character + 0)
+    push dword 2                    ; len (character + 0)
     push ic_key
-    push dword 2                     ; type 2 = key press
+    push dword 2                    ; type 2 = key press
     push ebp
     push dword IPC_FROM_ISR
-    call msg_send                    ; a full mailbox just drops the key
+    call msg_send                   ; a full mailbox just drops the key
     add esp, 20
     popad
     ret
 ic_s_keys   db "keys", 0
 ic_key      db 0, 0
 
-; ---- run the self-test on a private table, leaving real processes alone
+; --- run the self-test on a private table, leaving real processes alone ---
 ipc_run_test:
     mov eax, IPC_P_SIZE * IPC_MAX_PROCS
     call kmem_alloc
     jc .nomem
-    inc dword [preempt_lock]         ; no task may see the test table
+    inc dword [preempt_lock]        ; no task may see the test table
     push dword [ipc_table]
     push dword [ipc_yield_hook]
     push dword [kbd_msg_hook]
-    mov dword [kbd_msg_hook], 0      ; keys must not enter the test table
+    mov dword [kbd_msg_hook], 0     ; keys must not enter the test table
     mov [ipc_table], eax
     mov dword [ts_fails], 0
     push eax
@@ -809,7 +763,7 @@ ipc_run_test:
     mov esi, ic_m_nomem
     jmp print_string
 
-; ---- ic_word: ESI -> input, EDI -> lowercase keyword.
+; --- ic_word: ESI -> input, EDI -> lowercase keyword. ---
 ;      match (whole word): AL=1, ESI -> past the word and spaces
 ;      no match:           AL=0, ESI unchanged
 ic_word:
@@ -855,7 +809,7 @@ ic_word:
     pop ebx
     ret
 
-; ---- ic_digit: ESI -> one digit 0-7 followed by space or end.
+; --- ic_digit: ESI -> one digit 0-7 followed by space or end. ---
 ;      ok: CF=0, EAX = value, ESI advanced past digit + spaces
 ;      bad: CF=1
 ic_digit:
@@ -882,11 +836,11 @@ ic_digit:
     stc
     ret
 
-; ---- ipc_command
+; --- ipc_command ---
 ipc_command:
     pushad
     mov esi, cmd_buf
-    cmp byte [esi], '3'              ; menu option "3"
+    cmp byte [esi], '3'             ; menu option "3"
     jne .try_ipc
     cmp byte [esi + 1], 0
     je .help
@@ -895,7 +849,7 @@ ipc_command:
     call ic_word
     test al, al
     jz .not_mine
-    cmp byte [esi], 0                ; bare "ipc"
+    cmp byte [esi], 0               ; bare "ipc"
     je .help
     mov edi, ic_k_status
     call ic_word
@@ -959,7 +913,7 @@ ipc_command:
     mov [ic_to], eax
     cmp byte [esi], 0
     je .help
-    xor ecx, ecx                     ; ecx = strlen(text) + 1 (keeps the 0)
+    xor ecx, ecx                    ; ecx = strlen(text) + 1 (keeps the 0)
 .len:
     cmp byte [esi + ecx], 0
     je .len_done
@@ -967,9 +921,9 @@ ipc_command:
     jmp .len
 .len_done:
     inc ecx
-    push ecx                         ; len
-    push esi                         ; data
-    push dword 1                     ; type
+    push ecx                        ; len
+    push esi                        ; data
+    push dword 1                    ; type
     push dword [ic_to]
     push dword [ic_from]
     call msg_send
@@ -991,8 +945,8 @@ ipc_command:
 .recv:
     call ic_digit
     jc .help
-    mov ebx, eax                     ; pid
-    sub esp, IPC_MSG_SIZE            ; message buffer on the stack
+    mov ebx, eax                    ; pid
+    sub esp, IPC_MSG_SIZE           ; message buffer on the stack
     mov edx, esp
     push edx
     push ebx
@@ -1000,7 +954,7 @@ ipc_command:
     add esp, 8
     test eax, eax
     jnz .recv_fail
-    mov byte [esp + IPC_M_DATA + IPC_MSG_DATA - 1], 0   ; always terminated
+    mov byte [esp + IPC_M_DATA + IPC_MSG_DATA - 1], 0  ; always terminated
     mov esi, ic_m_from
     call print_string
     mov eax, [esp + IPC_M_SENDER]

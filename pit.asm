@@ -1,7 +1,5 @@
-; =====================================================================
-; pit.asm - timer driver: ticks 100 times per second on IRQ0
-; Counts ticks and has a hook for the future scheduler.
-; =====================================================================
+; pit.asm - PIT driver: IRQ0 ticks at 100 Hz and drives the scheduler hook.
+
 ; pit_init: set the timer to 100 Hz and register the IRQ0 handler
 pit_init:
     mov al, 0x34                    ; ch0, lobyte/hibyte, mode 2, binary

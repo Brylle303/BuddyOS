@@ -1,24 +1,5 @@
-; =====================================================================
-; buddy.asm - Buddy system allocator (x86 32-bit protected mode, NASM)
-;
-; Pool      : 2 MB at 0x00100000-0x002FFFFF (A20 must be enabled)
-; Blocks    : 64 B (order 0) up to 2 MB (order 15)
-; Metadata  : 1 byte per 64 B unit (32 KB) at BUDDY_MAP
-;               0          = not the start of a block
-;               0x80|order = start of a FREE block
-;               0x40|order = start of a USED block
-; Free lists: one doubly linked list per order. The links live inside
-;             the free blocks: [block+0]=next, [block+4]=prev, 0=none
-;
-; PUBLIC API (all other registers are preserved)
-;   buddy_init   in: -          out: -
-;   buddy_alloc  in: EAX=bytes  out: CF=0 EAX=address | CF=1 EAX=error
-;   buddy_free   in: EAX=addr   out: CF=0 EAX=0       | CF=1 EAX=error
-;   buddy_dump   in: -          out: prints every block
-;
-; buddy_dump needs these from the kernel (character/string/number in
-; AL/ESI/EAX, all registers preserved): kputc, kputs, kputhex, kputdec
-; =====================================================================
+; buddy.asm - buddy allocator over a 2 MB pool: power-of-two blocks from 64 B to 2 MB, with split and coalesce.
+
 bits 32
 
 POOL_BASE   equ 0x00100000
@@ -38,9 +19,7 @@ ERR_NO_MEM  equ 3                   ; alloc: no block large enough
 ERR_BAD_PTR equ 4                   ; free: not the start of a block
 ERR_DOUBLE  equ 5                   ; free: block is already free
 
-; ---------------------------------------------------------------------
-; buddy_init: whole pool becomes one free block of MAX_ORDER
-; ---------------------------------------------------------------------
+; --- buddy_init: whole pool becomes one free block of MAX_ORDER ---
 buddy_init:
     pushad
     pushfd
@@ -60,9 +39,7 @@ buddy_init:
     popad
     ret
 
-; ---------------------------------------------------------------------
-; buddy_alloc
-; ---------------------------------------------------------------------
+; --- buddy_alloc: EAX=bytes -> CF=0 EAX=address | CF=1 EAX=error ---
 buddy_alloc:
     push ebx
     push ecx
@@ -77,8 +54,8 @@ buddy_alloc:
     ja .too_big
 
     ; 1) round up: find smallest order with (64 << order) >= size
-    xor ecx, ecx                    ; ECX = order
-    mov edx, MIN_BLOCK              ; EDX = block size
+    xor ecx, ecx
+    mov edx, MIN_BLOCK
 .round:
     cmp edx, eax
     jae .search
@@ -88,7 +65,7 @@ buddy_alloc:
 
     ; 2) find the first non-empty list at that order or above
 .search:
-    mov esi, ecx                    ; ESI = wanted order
+    mov esi, ecx
 .next_list:
     cmp dword [free_heads + ecx*4], 0
     jne .found
@@ -99,7 +76,7 @@ buddy_alloc:
     jmp .fail
 
 .found:
-    mov ebx, [free_heads + ecx*4]   ; EBX = block address
+    mov ebx, [free_heads + ecx*4]
     call list_remove
 
     ; 3) split until the block is the wanted size
@@ -115,9 +92,8 @@ buddy_alloc:
     pop ebx                         ; keep splitting the lower half
     jmp .split
 
-    ; 4) mark as used
 .take:
-    call addr_to_unit               ; EDX = unit index of EBX
+    call addr_to_unit
     mov al, cl
     or al, TAG_USED
     mov [BUDDY_MAP + edx], al
@@ -141,9 +117,7 @@ buddy_alloc:
     pop ebx
     ret
 
-; ---------------------------------------------------------------------
-; buddy_free
-; ---------------------------------------------------------------------
+; --- buddy_free: EAX=addr -> CF=0 EAX=0 | CF=1 EAX=error ---
 buddy_free:
     push ebx
     push ecx
@@ -153,7 +127,7 @@ buddy_free:
     cli
 
     ; validate: inside pool, 64-byte aligned, start of a block
-    mov ebx, eax                    ; EBX = block address
+    mov ebx, eax
     mov edx, eax
     sub edx, POOL_BASE
     cmp edx, POOL_SIZE              ; unsigned: also catches addr < base
@@ -168,7 +142,7 @@ buddy_free:
     jz .bad_ptr
 
     movzx ecx, al
-    and ecx, 0x3F                   ; ECX = order
+    and ecx, 0x3F
     mov byte [BUDDY_MAP + edx], 0
 
     ; coalesce while the buddy is free AND the same order
@@ -176,7 +150,7 @@ buddy_free:
     cmp ecx, MAX_ORDER
     je .insert
     mov esi, MIN_BLOCK
-    shl esi, cl                     ; ESI = block size
+    shl esi, cl
     mov edx, ebx
     sub edx, POOL_BASE
     xor edx, esi                    ; buddy offset = offset XOR size
@@ -188,7 +162,7 @@ buddy_free:
     jne .insert
 
     push ebx
-    lea ebx, [esi + POOL_BASE]      ; EBX = buddy address
+    lea ebx, [esi + POOL_BASE]
     call list_remove                ; also clears its map byte
     mov esi, ebx
     pop ebx
@@ -221,9 +195,7 @@ buddy_free:
     pop ebx
     ret
 
-; ---------------------------------------------------------------------
-; Internal helpers
-; ---------------------------------------------------------------------
+; --- internal helpers ---
 ; addr_to_unit: EBX=address -> EDX=unit index
 addr_to_unit:
     mov edx, ebx
@@ -235,8 +207,8 @@ addr_to_unit:
 ; clobbers EAX, EDX, flags
 list_push:
     mov eax, [free_heads + ecx*4]
-    mov [ebx], eax                  ; next = old head
-    mov dword [ebx + 4], 0          ; prev = none
+    mov [ebx], eax
+    mov dword [ebx + 4], 0
     test eax, eax
     jz .no_old
     mov [eax + 4], ebx
@@ -251,8 +223,8 @@ list_push:
 ; list_remove: unlink block EBX from the free list of order ECX
 ; clobbers EAX, EDX, flags
 list_remove:
-    mov eax, [ebx]                  ; next
-    mov edx, [ebx + 4]              ; prev
+    mov eax, [ebx]
+    mov edx, [ebx + 4]
     test edx, edx
     jz .is_head
     mov [edx], eax
@@ -268,21 +240,19 @@ list_remove:
     mov byte [BUDDY_MAP + edx], 0
     ret
 
-; ---------------------------------------------------------------------
-; buddy_dump: walk the pool in address order and print each block
-; ---------------------------------------------------------------------
+; --- buddy_dump: walk the pool in address order and print each block ---
 buddy_dump:
     pushad
     pushfd
     cli
-    xor ebx, ebx                    ; EBX = unit index
-    xor edi, edi                    ; EDI = total free bytes
+    xor ebx, ebx
+    xor edi, edi
 .block:
     mov al, [BUDDY_MAP + ebx]
     movzx ecx, al
     and ecx, 0x3F
     mov edx, MIN_BLOCK
-    shl edx, cl                     ; EDX = size in bytes
+    shl edx, cl
 
     mov esi, msg_indent
     call kputs
@@ -306,7 +276,7 @@ buddy_dump:
     call kputc
 
     shr edx, MIN_SHIFT
-    add ebx, edx                    ; jump to the next block
+    add ebx, edx
     cmp ebx, UNITS
     jb .block
 

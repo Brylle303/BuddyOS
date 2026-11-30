@@ -1,7 +1,5 @@
-; =====================================================================
-; irq_ctl.asm - turn interrupts off and back on around critical code
-; Saves EFLAGS so nested sections restore the right state.
-; =====================================================================
+; irq_ctl.asm - save/restore EFLAGS to disable and re-enable interrupts around critical code.
+
 ; IRQ_SAVE: save EFLAGS and disable interrupts
 %macro IRQ_SAVE 0
     pushfd

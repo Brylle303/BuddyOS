@@ -1,15 +1,4 @@
-; =====================================================================
-; isr.asm - interrupt entry stubs, dispatcher and exception handler
-; 
-; Every vector enters isr_common, which builds this frame:
-;   +0 es  +4 ds  +8 edi +12 esi +16 ebp +20 esp(dummy)
-;   +24 ebx +28 edx +32 ecx +36 eax
-;   +40 vector  +44 error code (0 when the CPU pushes none)
-;   +48 eip  +52 cs  +56 eflags
-; 
-; Handlers run with interrupts off, may clobber any register except
-; EBP/ESP/segments, and must not call buddy_alloc / buddy_free.
-; =====================================================================
+; isr.asm - interrupt entry stubs and dispatcher, plus the CPU exception handler.
 
 %macro ISR_NOERR 1
 isr_stub_%1:
@@ -31,7 +20,7 @@ irq_stub_%1:
     jmp isr_common
 %endmacro
 
-; ---- CPU exceptions 0-31 ----
+; --- CPU exceptions 0-31 ---
 ISR_NOERR 0
 ISR_NOERR 1
 ISR_NOERR 2
@@ -65,7 +54,7 @@ ISR_NOERR 29
 ISR_ERR   30
 ISR_NOERR 31
 
-; ---- Hardware IRQs 0-15 (vectors 32-47) ----
+; --- Hardware IRQs 0-15 (vectors 32-47) ---
 IRQ_STUB 0
 IRQ_STUB 1
 IRQ_STUB 2
@@ -83,13 +72,16 @@ IRQ_STUB 13
 IRQ_STUB 14
 IRQ_STUB 15
 
-; ---- Every other vector (48-255) ----
+; --- Every other vector (48-255) ---
 isr_default_stub:
     push dword 0
     push dword 255
     jmp isr_common
 
-; isr_common: save registers, call the dispatcher, restore, iretd
+; isr_common: save registers, call the dispatcher, restore, iretd.
+; Frame: +0 es +4 ds +8 edi +12 esi +16 ebp +20 esp +24 ebx +28 edx
+;        +32 ecx +36 eax +40 vector +44 errcode +48 eip +52 cs +56 eflags
+; Handlers run with interrupts off and must not call buddy_alloc/buddy_free.
 isr_common:
     pushad
     push ds
@@ -146,7 +138,7 @@ isr_dispatch:
     mov ebx, [irq_handlers + eax*4]
     test ebx, ebx
     jz .eoi
-    call ebx                        ; the registered IRQ handler
+    call ebx
 .eoi:
     mov eax, [ebp - 4]
     call pic_send_eoi

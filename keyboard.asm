@@ -1,8 +1,5 @@
-; =====================================================================
-; keyboard.asm - keyboard driver: reads keys on IRQ1 into a buffer
-; The ISR translates scancodes to ASCII and stores them in a circular
-; buffer; the shell reads them with kbd_getc. Enter = 10, Backspace = 8.
-; =====================================================================
+; keyboard.asm - keyboard driver: translates IRQ1 scancodes into ASCII in a circular buffer.
+
 ; kbd_init: clear the controller and buffer, register the IRQ1 handler
 kbd_init:
 .drain:                             ; flush stale bytes in the controller
@@ -18,7 +15,7 @@ kbd_init:
     mov dword [kbd_msg_hook], 0
     mov byte [kbd_shift], 0
     mov byte [kbd_ext], 0
-    mov eax, 1                      ; IRQ1
+    mov eax, 1
     mov ebx, kbd_irq_handler
     call irq_register
     ret

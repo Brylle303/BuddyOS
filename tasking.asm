@@ -1,28 +1,4 @@
-; =====================================================================
-; tasking.asm - BuddyOS preemptive tasking + producer/consumer demo
-; (NASM, 32-bit). Needs msgpassing.asm included BEFORE this file.
-;
-; IDEA: a task is (1) its own stack and (2) a saved ESP. Switching
-; tasks = save my ESP, load the other's ESP, 'ret'. The ret resumes the
-; other task exactly where it stopped.
-;
-;   tasks_init()                 call once at boot, AFTER ipc_boot
-;   task_create(entry, name)     -> task id | -1      (id == IPC pid)
-;   task_yield()                 give the CPU to the next ready task
-;   tasks_alive()                -> number of live tasks (incl. shell)
-;   task_list()                  print the task table
-;   task_command                 shell: task / task demo / task list
-;
-; Scheduling is PREEMPTIVE round-robin: the timer switches tasks every
-; tick (10 ms), and a task can also give up the CPU with task_yield
-; (directly, or inside msg_recv_wait when its mailbox is empty). The
-; shell (kernel_idle loop) is task 0. The scheduler skips tasks whose
-; IPC state is IPC_PROC_BLOCKED; msg_send wakes them.
-; preempt_lock > 0 stops timer switching (voluntary yields still work);
-; never call task_yield while holding it.
-; Stacks are 4 KB blocks from the kernel buddy pool with a guard value at the bottom.
-; Same convention as msgpassing.asm: cdecl, EAX result, caller cleans.
-; =====================================================================
+; tasking.asm - preemptive round-robin scheduler (each task has a stack and saved ESP) with a producer/consumer demo.
 
 TASK_MAX        equ IPC_MAX_PROCS
 TASK_STACK_SIZE equ 0x1000
@@ -30,17 +6,17 @@ STACK_GUARD     equ 0xDEADC0DE
 
 TASK_FREE       equ 0
 TASK_READY      equ 1
-TASK_ZOMBIE     equ 2                ; exited, stack not yet freed
+TASK_ZOMBIE     equ 2               ; exited, stack not yet freed
 TCB_STATE       equ 0
 TCB_ESP         equ 4
-TCB_STACK       equ 8                ; stack block (0 for the shell)
+TCB_STACK       equ 8               ; stack block (0 for the shell)
 TCB_SIZE        equ 12
 
 task_current    dd 0
 task_tcbs       times TASK_MAX * TCB_SIZE db 0
 preempt_lock    dd 0
 
-; ---- void tasks_init(void)   current code becomes task 0 ("shell")
+; --- void tasks_init(void)   current code becomes task 0 ("shell") ---
 tasks_init:
     push edi
     cld
@@ -51,7 +27,7 @@ tasks_init:
     mov dword [task_tcbs + TCB_STATE], TASK_READY
     mov dword [task_current], 0
     push task_yield
-    call ipc_set_yield               ; blocking receive now yields to others
+    call ipc_set_yield              ; blocking receive now yields to others
     add esp, 4
     mov dword [preempt_lock], 0
     mov dword [sched_hook], sched_tick
@@ -89,7 +65,7 @@ tasks_reap:
     popad
     ret
 
-; ---- int task_create(void (*entry)(void), const char *name)
+; --- int task_create(void (*entry)(void), const char *name) ---
 task_create:
     push ebp
     mov ebp, esp
@@ -97,17 +73,17 @@ task_create:
     push edi
     ; [ebp+8]=entry  [ebp+12]=name
     call tasks_reap
-    inc dword [preempt_lock]         ; build the task without being switched
+    inc dword [preempt_lock]        ; build the task without being switched
     push dword [ebp + 12]
-    call ipc_register                ; mailbox first: its pid IS the task id
+    call ipc_register               ; mailbox first: its pid IS the task id
     add esp, 4
     test eax, eax
     js .full
-    mov ebx, eax                     ; ebx = task id
+    mov ebx, eax
     mov eax, TASK_STACK_SIZE
     call kmem_alloc
     jc .nomem
-    mov dword [eax], STACK_GUARD     ; lowest address: hit by an overflow
+    mov dword [eax], STACK_GUARD    ; lowest address: hit by an overflow
     mov edi, ebx
     imul edi, TCB_SIZE
     mov [task_tcbs + edi + TCB_STACK], eax
@@ -116,7 +92,7 @@ task_create:
     ;   top-8 : entry        (task_start's 'ret' lands here)
     ;   top-12: task_start   (switch_to's 'ret' lands here: does STI)
     ;   top-16..28: ebp, edi, esi, ebx  (switch_to pops these)
-    lea edi, [eax + TASK_STACK_SIZE] ; edi = top of this task's stack
+    lea edi, [eax + TASK_STACK_SIZE]  ; edi = top of this task's stack
     mov dword [edi - 4], task_exit
     mov eax, [ebp + 8]
     mov dword [edi - 8], eax
@@ -148,25 +124,25 @@ task_create:
 ; first thing a brand-new task runs: switching happened with IF=0
 task_start:
     sti
-    ret                              ; -> entry
+    ret                             ; -> entry
 
-; ---- void task_switch_to(tcb *old, tcb *new)      THE context switch
+; --- void task_switch_to(tcb *old, tcb *new)      THE context switch ---
 task_switch_to:
     mov eax, [esp + 4]
     mov edx, [esp + 8]
-    push ebp                         ; save callee-saved registers
+    push ebp                        ; save callee-saved registers
     push edi
     push esi
     push ebx
-    mov [eax + TCB_ESP], esp         ; remember where the old task stopped
-    mov esp, [edx + TCB_ESP]         ; <<< now on the NEW task's stack
+    mov [eax + TCB_ESP], esp        ; remember where the old task stopped
+    mov esp, [edx + TCB_ESP]        ; <<< now on the NEW task's stack
     pop ebx
     pop esi
     pop edi
     pop ebp
-    ret                              ; resumes the new task
+    ret                             ; resumes the new task
 
-; ---- void task_yield(void)   round-robin; skips FREE and IPC-BLOCKED tasks
+; --- void task_yield(void)   round-robin; skips FREE and IPC-BLOCKED tasks ---
 ; Runs with interrupts off from start to finish; flags are per task.
 task_yield:
     pushfd
@@ -177,7 +153,7 @@ task_yield:
     imul eax, TCB_SIZE
     mov edx, [task_tcbs + eax + TCB_STACK]
     test edx, edx
-    jz .guard_ok                     ; the shell uses the kernel stack
+    jz .guard_ok                    ; the shell uses the kernel stack
     cmp dword [edx], STACK_GUARD
     jne stack_overflow
 .guard_ok:
@@ -189,7 +165,7 @@ task_yield:
     xor ecx, ecx
 .check:
     cmp ecx, ebx
-    je .none                         ; full circle: nobody else wants the CPU
+    je .none                        ; full circle: nobody else wants the CPU
     mov eax, ecx
     imul eax, TCB_SIZE
     cmp dword [task_tcbs + eax + TCB_STATE], TASK_READY
@@ -199,15 +175,15 @@ task_yield:
     add edx, [ipc_table]
     cmp dword [edx + IPC_P_STATE], IPC_PROC_BLOCKED
     je .search
-    mov [task_current], ecx          ; found: switch ebx -> ecx
+    mov [task_current], ecx         ; found: switch ebx -> ecx
     imul ebx, TCB_SIZE
-    add ebx, task_tcbs               ; old tcb
+    add ebx, task_tcbs
     imul ecx, TCB_SIZE
-    add ecx, task_tcbs               ; new tcb
+    add ecx, task_tcbs
     push ecx
     push ebx
     call task_switch_to
-    add esp, 8                       ; (runs when we are switched back in)
+    add esp, 8                      ; (runs when we are switched back in)
 .none:
     pop ebx
     popfd
@@ -225,7 +201,7 @@ stack_overflow:
     jmp .halt
 tk_s_overflow db "*** STACK OVERFLOW in task ", 0
 
-; ---- runs when a task's entry function returns
+; --- runs when a task's entry function returns ---
 task_exit:
     cli
     mov eax, [task_current]
@@ -235,10 +211,10 @@ task_exit:
     call ipc_unregister
     add esp, 4
 .forever:
-    call task_yield                  ; interrupts stay off until we are gone
+    call task_yield                 ; interrupts stay off until we are gone
     jmp .forever
 
-; ---- int tasks_alive(void)
+; --- int tasks_alive(void) ---
 tasks_alive:
     xor eax, eax
     xor ecx, ecx
@@ -256,7 +232,7 @@ tasks_alive:
 .done:
     ret
 
-; ---- void task_list(void)
+; --- void task_list(void) ---
 task_list:
     pushad
     xor ebx, ebx
@@ -302,9 +278,7 @@ task_list:
     popad
     ret
 
-; =====================================================================
-; Demo: producer sends 5 messages, consumer blocks waiting for them.
-; =====================================================================
+; --- demo: producer sends 5 messages, consumer blocks waiting for them ---
 tk_prod_pid  dd 0
 tk_cons_pid  dd 0
 
@@ -331,17 +305,17 @@ tk_p_table   db "[producer] task table right now:", 10, 0
 tk_p_sent    db "[producer] sent: ", 0
 
 tk_consumer:
-    sub esp, IPC_MSG_SIZE            ; message buffer on this task's stack
+    sub esp, IPC_MSG_SIZE           ; message buffer on this task's stack
     inc dword [preempt_lock]
     mov esi, tk_c_wait
     call print_string
     dec dword [preempt_lock]
-    mov ebx, 5                       ; messages to receive (survives yields)
+    mov ebx, 5                      ; messages to receive (survives yields)
 .loop:
     mov eax, esp
-    push eax                         ; out
+    push eax
     push dword [tk_cons_pid]
-    call msg_recv_wait               ; empty -> BLOCKED -> yield
+    call msg_recv_wait              ; empty -> BLOCKED -> yield
     add esp, 8
     test eax, eax
     jnz .done
@@ -362,23 +336,23 @@ tk_consumer:
     jnz .loop
 .done:
     add esp, IPC_MSG_SIZE
-    ret                              ; -> task_exit
+    ret                             ; -> task_exit
 
 tk_producer:
     inc dword [preempt_lock]
-    mov esi, tk_p_table              ; show the consumer is really BLOCKED
+    mov esi, tk_p_table             ; show the consumer is really BLOCKED
     call print_string
     call task_list
     dec dword [preempt_lock]
-    mov ebx, 0                       ; message index 0..4
+    mov ebx, 0
 .loop:
     mov eax, ebx
-    shl eax, 3                       ; * 8 bytes per message string
+    shl eax, 3                      ; * 8 bytes per message string
     lea edi, [tk_msgs + eax]
-    inc dword [preempt_lock]         ; send and report before the reply
-    push dword 6                     ; len ("msg N" + 0)
+    inc dword [preempt_lock]        ; send and report before the reply
+    push dword 6                    ; len ("msg N" + 0)
     push edi
-    push dword 1                     ; type
+    push dword 1
     push dword [tk_cons_pid]
     push dword [tk_prod_pid]
     call msg_send
@@ -389,15 +363,15 @@ tk_producer:
     call print_string
     call newline
     dec dword [preempt_lock]
-    call task_yield                  ; let the consumer run
+    call task_yield                 ; let the consumer run
     inc ebx
     cmp ebx, 5
     jb .loop
-    ret                              ; -> task_exit
+    ret                             ; -> task_exit
 
 task_demo:
-    inc dword [preempt_lock]         ; start neither task until both exist
-    push tk_n_cons                   ; consumer first, so it blocks first
+    inc dword [preempt_lock]        ; start neither task until both exist
+    push tk_n_cons                  ; consumer first, so it blocks first
     push tk_consumer
     call task_create
     add esp, 8
@@ -415,14 +389,14 @@ task_demo:
     call print_string
     dec dword [preempt_lock]
 .wait:
-    call task_yield                  ; the shell is task 0: take turns
+    call task_yield                 ; the shell is task 0: take turns
     call tasks_alive
     cmp eax, 1
     ja .wait
     call tasks_reap
     mov esi, tk_d_done
     jmp print_string
-.nopartner:                          ; remove the consumer again
+.nopartner:                         ; remove the consumer again
     push dword [tk_cons_pid]
     call ipc_unregister
     add esp, 4
@@ -435,7 +409,7 @@ task_demo:
     mov esi, tk_d_nofree
     jmp print_string
 
-; ---- "task preempt": two tasks that never yield. Their counters can
+; --- "task preempt": two tasks that never yield. Their counters can ---
 ; only advance if the timer takes the CPU away from them.
 tk_spin_count dd 0, 0
 tk_spin_stop  dd 0
@@ -468,10 +442,10 @@ task_preempt:
     call task_create
     add esp, 8
     dec dword [preempt_lock]
-    or ebx, eax                      ; negative if either one failed
+    or ebx, eax                     ; negative if either one failed
     js .fail
     mov ebx, [tick_count]
-.run:                                ; the shell does not yield either
+.run:                               ; the shell does not yield either
     mov eax, [tick_count]
     sub eax, ebx
     cmp eax, 50
@@ -499,7 +473,7 @@ task_preempt:
     call .drain
     mov esi, tk_d_nofree
     jmp print_string
-.drain:                              ; wait for the spinners to exit
+.drain:                             ; wait for the spinners to exit
     call task_yield
     call tasks_alive
     cmp eax, 1
@@ -515,9 +489,7 @@ tk_d_start   db "Started consumer and producer. Running...", 10, 0
 tk_d_done    db "Demo finished: both tasks exited.", 10, 0
 tk_d_nofree  db "Cannot start: no free process slots (see 'ipc status')", 10, 0
 
-; =====================================================================
-; Shell command: CF=0 handled, CF=1 not mine (same as ipc_command)
-; =====================================================================
+; --- shell command: CF=0 handled, CF=1 not mine (same as ipc_command) ---
 tk_k_task    db "task", 0
 tk_k_demo    db "demo", 0
 tk_k_list    db "list", 0
@@ -531,7 +503,7 @@ task_command:
     pushad
     mov esi, cmd_buf
     mov edi, tk_k_task
-    call ic_word                     ; helper from msgpassing.asm
+    call ic_word                    ; helper from msgpassing.asm
     test al, al
     jz .not_mine
     cmp byte [esi], 0

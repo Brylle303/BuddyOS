@@ -1,16 +1,11 @@
-; =====================================================================
-; kmem.asm - the kernel's own buddy pool (IPC table and task stacks)
-; Assembles buddy.asm a second time with its own settings and names, so
-; the user's 2 MB pool is left completely free for mode 1.
-;   kmem_init, kmem_alloc, kmem_free, kmem_dump
-; The user pool's public constants (POOL_BASE etc.) are not affected.
-; =====================================================================
+; kmem.asm - a separate buddy pool for kernel data (IPC table and task stacks).
+
 %define BUDDY_KERNEL
 %define BP_BASE  0x00300000
-%define BP_SIZE  0x00010000          ; 64 KB
-%define BP_ORDER 10                  ; 64 << 10 = 64 KB
-%define BP_MAP   0x0002C000          ; 1 KB
-%define BP_FREED 0x0002C400          ; 128 bytes
+%define BP_SIZE  0x00010000         ; 64 KB
+%define BP_ORDER 10                 ; 64 << 10 = 64 KB
+%define BP_MAP   0x0002C000         ; 1 KB
+%define BP_FREED 0x0002C400         ; 128 bytes
 %define BP_UNITS (BP_SIZE / 64)
 
 %define buddy_init   kmem_init

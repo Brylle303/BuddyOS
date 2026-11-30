@@ -1,16 +1,13 @@
-; =====================================================================
-; syscall.asm - INT 0x80 system call gate
-;   EAX = number               result in EAX, CF=1 on error
-;   1 alloc  EBX=size                          -> address
+; syscall.asm - INT 0x80 gate dispatching alloc, free, send, recv and yield.
+;
+; EAX = number; result in EAX, CF=1 on error:
+;   1 alloc  EBX=size
 ;   2 free   EBX=address
 ;   3 send   EBX=from ECX=to ESI=data EDX=len EDI=type
-;   4 recv   EBX=pid  ECX=44-byte buffer        (non-blocking)
+;   4 recv   EBX=pid ECX=buffer (non-blocking)
 ;   5 yield
-; Errors: alloc/free return the allocator codes 1-5, send/recv the IPC
-; codes -1..-5, unknown numbers -100. Other registers are preserved.
-; All code runs in ring 0, so this is an interface, not protection.
-; Do not use it from interrupt handlers.
-; =====================================================================
+; Errors: allocator codes 1-5, IPC codes -1..-5, unknown -100. Registers preserved.
+; Do not call from interrupt handlers.
 syscall_stub:
     cld
     push ebx
@@ -39,17 +36,17 @@ syscall_stub:
     jc .fail
     jmp .ok
 .send:
-    push edx                        ; len
-    push esi                        ; data
-    push edi                        ; type
-    push ecx                        ; to
-    push ebx                        ; from
+    push edx
+    push esi
+    push edi
+    push ecx
+    push ebx
     call msg_send
     add esp, 20
     jmp .ipc_result
 .recv:
-    push ecx                        ; out
-    push ebx                        ; pid
+    push ecx
+    push ebx
     call msg_recv
     add esp, 8
 .ipc_result:
@@ -63,7 +60,7 @@ syscall_stub:
     pop edx
     pop ecx
     pop ebx
-    and dword [esp + 8], 0xFFFFFFFE ; CF=0 in the saved EFLAGS
+    and dword [esp + 8], 0xFFFFFFFE  ; CF=0 in the saved EFLAGS
     iretd
 .fail:
     pop edx

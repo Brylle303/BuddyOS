@@ -1,7 +1,5 @@
-; =====================================================================
-; pic.asm - interrupt controller: remap, mask/unmask, end-of-interrupt
-; IRQ0-7 -> vectors 32-39, IRQ8-15 -> vectors 40-47
-; =====================================================================
+; pic.asm - 8259 PIC control: remap IRQs to vectors 32-47, mask/unmask, and send EOI.
+
 ; pic_io_wait: short delay between PIC commands
 pic_io_wait:
     out 0x80, al                    ; unused port = short delay

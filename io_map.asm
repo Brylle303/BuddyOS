@@ -1,8 +1,6 @@
-; =====================================================================
-; io_map.asm - table of devices with port, IRQ, vector and handler
-; Entry (16 bytes): name ptr | port | IRQ | vector | handler | owner
-; owner = task/mailbox id (0 = kernel, set by IPC later)
-; =====================================================================
+; io_map.asm - device table mapping each device to its port, IRQ, vector, handler and owner.
+; Entry (16 bytes): name ptr | port | IRQ | vector | handler | owner (0 = kernel).
+
 IO_MAP_ENTRY_SIZE equ 16
 
 %macro IOMAP 6                      ; name, port, irq, vector, handler, owner
@@ -14,7 +12,6 @@ IO_MAP_ENTRY_SIZE equ 16
     dd %6
 %endmacro
 
-; the device table
 io_map_table:
     IOMAP iom_pit, 0x40, 0, IRQ_BASE + 0, pit_irq_handler, 0
     IOMAP iom_kbd, 0x60, 1, IRQ_BASE + 1, kbd_irq_handler, 0
