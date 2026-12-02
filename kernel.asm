@@ -96,6 +96,35 @@ clear_screen:
     rep stosw
     mov byte [vga_row], 0
     mov byte [vga_col], 0
+    jmp update_cursor
+
+; Move the blinking hardware cursor to (vga_row, vga_col). Preserves all registers.
+update_cursor:
+    pushfd
+    push eax
+    push ebx
+    push edx
+    cli                             ; the 0x3D4/0x3D5 index+data pair must not be interleaved
+    movzx eax, byte [vga_row]
+    imul eax, 80
+    movzx ebx, byte [vga_col]
+    add ebx, eax                    ; ebx = cell index
+    mov dx, 0x3D4
+    mov al, 0x0F                    ; cursor location low
+    out dx, al
+    inc dx
+    mov al, bl
+    out dx, al
+    dec dx
+    mov al, 0x0E                    ; cursor location high
+    out dx, al
+    inc dx
+    mov al, bh
+    out dx, al
+    pop edx
+    pop ebx
+    pop eax
+    popfd
     ret
 
 ; Print the null-terminated string at ESI at the current cursor
@@ -117,8 +146,13 @@ newline:
     mov al, 10
     jmp putchar
 
-; Print AL at the current cursor, handling '\n', '\r', wrap and scrolling
+; Print AL at the current cursor, then move the hardware cursor
 putchar:
+    call putchar_raw
+    jmp update_cursor
+
+; Draw AL at the current cursor, handling '\n', '\r', wrap and scrolling
+putchar_raw:
     cmp al, 10                      ; '\n'
     je .newline
     cmp al, 13                      ; '\r'
@@ -294,7 +328,7 @@ erase_last_char:
     mov al, ' '
     mov [edi], ax
 .done:
-    ret
+    jmp update_cursor
 
 print_prompt:
     mov esi, msg_prompt
