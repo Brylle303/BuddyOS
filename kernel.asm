@@ -328,16 +328,6 @@ process_command:
     test al, al
     jnz .credits
     mov esi, cmd_buf
-    mov edi, cmd_exit_lit
-    call str_eq_ci
-    test al, al
-    jnz do_exit
-    mov esi, cmd_buf
-    mov edi, cmd_shutdown_lit
-    call str_eq_ci
-    test al, al
-    jnz do_exit
-    mov esi, cmd_buf
     mov edi, cmd_reboot_lit
     call str_eq_ci
     test al, al
@@ -359,27 +349,11 @@ process_command:
 .done:
     ret
 
-; exit / shutdown: power off on emulators, otherwise halt safely
-do_exit:
-    mov esi, msg_exit
-    call print_string
-    cli
-    mov dx, 0x604                   ; QEMU (q35 / newer i440fx)
-    mov ax, 0x2000
-    out dx, ax
-    mov dx, 0xB004                  ; Bochs / older QEMU
-    mov ax, 0x2000
-    out dx, ax
-    mov dx, 0x4004                  ; VirtualBox
-    mov ax, 0x3400
-    out dx, ax
-    ; still running -> real hardware: halt forever
-    mov esi, msg_halted
-    call print_string
-.halt:
+; halt forever (used if the reboot attempt fails)
+halt_forever:
     cli
     hlt
-    jmp .halt
+    jmp halt_forever
 
 ; reboot: pulse the CPU reset line through the 8042 keyboard controller
 do_reboot:
@@ -394,7 +368,7 @@ do_reboot:
     out 0x64, al
     lidt [null_idt]                 ; fallback: triple fault resets the CPU
     int3
-    jmp do_exit.halt
+    jmp halt_forever
 
 null_idt:
     dw 0
@@ -471,19 +445,15 @@ msg_unknown db "Unknown command", 10, 0
 cmd_menu_lit db "menu", 0
 cmd_version_lit db "version", 0
 cmd_credits_lit db "credits", 0
-cmd_exit_lit db "exit", 0
-cmd_shutdown_lit db "shutdown", 0
 cmd_reboot_lit db "reboot", 0
 
-msg_exit   db "Shutting down BuddyOS...", 10, 0
-msg_halted db "It is now safe to turn off your computer.", 10, 0
 msg_reboot db "Rebooting...", 10, 0
 
 msg_menu db "=== MENU ===", 10
          db "1. Buddy Memory Management", 10
          db "2. Interrupt Driven IO Management", 10
          db "3. IPC Message Passing", 10
-         db "Type 'exit' to shut down or 'reboot' to restart", 10
+         db "Type 'reboot' to restart", 10
          db "Type 1/2 for those, or 'ipc'/'task' for IPC and tasking commands", 10, 0
 
 msg_version db "Version 1.000 (build 2026)", 10, 0
