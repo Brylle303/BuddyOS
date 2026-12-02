@@ -327,6 +327,21 @@ process_command:
     call str_eq_ci
     test al, al
     jnz .credits
+    mov esi, cmd_buf
+    mov edi, cmd_exit_lit
+    call str_eq_ci
+    test al, al
+    jnz do_exit
+    mov esi, cmd_buf
+    mov edi, cmd_shutdown_lit
+    call str_eq_ci
+    test al, al
+    jnz do_exit
+    mov esi, cmd_buf
+    mov edi, cmd_reboot_lit
+    call str_eq_ci
+    test al, al
+    jnz do_reboot
     mov esi, msg_unknown
     call print_string
     jmp .done
@@ -343,6 +358,47 @@ process_command:
     call print_string
 .done:
     ret
+
+; exit / shutdown: power off on emulators, otherwise halt safely
+do_exit:
+    mov esi, msg_exit
+    call print_string
+    cli
+    mov dx, 0x604                   ; QEMU (q35 / newer i440fx)
+    mov ax, 0x2000
+    out dx, ax
+    mov dx, 0xB004                  ; Bochs / older QEMU
+    mov ax, 0x2000
+    out dx, ax
+    mov dx, 0x4004                  ; VirtualBox
+    mov ax, 0x3400
+    out dx, ax
+    ; still running -> real hardware: halt forever
+    mov esi, msg_halted
+    call print_string
+.halt:
+    cli
+    hlt
+    jmp .halt
+
+; reboot: pulse the CPU reset line through the 8042 keyboard controller
+do_reboot:
+    mov esi, msg_reboot
+    call print_string
+    cli
+.wait:
+    in al, 0x64
+    test al, 2                      ; wait until the input buffer is empty
+    jnz .wait
+    mov al, 0xFE                    ; reset command
+    out 0x64, al
+    lidt [null_idt]                 ; fallback: triple fault resets the CPU
+    int3
+    jmp do_exit.halt
+
+null_idt:
+    dw 0
+    dd 0
 
 ; Compare ESI and EDI ignoring ASCII case; AL = 1 if equal, else 0
 str_eq_ci:
@@ -415,11 +471,19 @@ msg_unknown db "Unknown command", 10, 0
 cmd_menu_lit db "menu", 0
 cmd_version_lit db "version", 0
 cmd_credits_lit db "credits", 0
+cmd_exit_lit db "exit", 0
+cmd_shutdown_lit db "shutdown", 0
+cmd_reboot_lit db "reboot", 0
+
+msg_exit   db "Shutting down BuddyOS...", 10, 0
+msg_halted db "It is now safe to turn off your computer.", 10, 0
+msg_reboot db "Rebooting...", 10, 0
 
 msg_menu db "=== MENU ===", 10
          db "1. Buddy Memory Management", 10
          db "2. Interrupt Driven IO Management", 10
          db "3. IPC Message Passing", 10
+         db "Type 'exit' to shut down or 'reboot' to restart", 10
          db "Type 1/2 for those, or 'ipc'/'task' for IPC and tasking commands", 10, 0
 
 msg_version db "Version 1.000 (build 2026)", 10, 0
@@ -451,8 +515,8 @@ msg_credits db "=== CREDITS ===", 10
 %include "io_map.asm"
 %include "iocmd.asm"
 
-; Pad kernel to exactly 24576 bytes (48 sectors) so INT 13h reads cleanly
-%if ($ - $$) > 37 * 512
-%error "kernel exceeds 37 sectors; update boot.asm read count and this pad"
+; Pad kernel to exactly 20480 bytes (40 sectors) so INT 13h reads cleanly
+%if ($ - $$) > 40 * 512
+%error "kernel exceeds 40 sectors; update boot.asm read count and this pad"
 %endif
-times 37 * 512 - ($ - $$) db 0
+times 40 * 512 - ($ - $$) db 0
